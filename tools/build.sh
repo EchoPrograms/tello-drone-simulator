@@ -2,7 +2,7 @@
 # Build both portable x86-64 folders on Linux. Run with --reuse-runtime to refresh app files only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for demo in docs/media/{arrow,lab}.mp4; do
+for demo in docs/media/{arrow,lab,collision}.mp4; do
   if [[ ! -s "$demo" ]] || grep -aq '^version https://git-lfs.github.com/spec/v1$' "$demo"; then
     echo "Missing video data for $demo. Install Git LFS and run git lfs pull before building." >&2
     exit 1

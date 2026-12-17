@@ -1,6 +1,6 @@
 # Tello Simulator
 
-https://github.com/user-attachments/assets/52db66f0-bc52-44fe-b7b9-8e82de86105c
+https://github.com/user-attachments/assets/b8e97a90-6be7-4fc3-bf41-3139b05e8959
 
 Fly five simulated Tello drones in MuJoCo with a downward camera, OpenCV
 position tracking and formation scripts from your own drone-swarm-research checkout.
@@ -44,7 +44,9 @@ https://github.com/user-attachments/assets/d972ef73-9b22-43c3-aef9-b91c89c5ff81
 | [![Five downward camera views showing raw, processed, threshold and optical flow images beside a plan view](docs/media/vision.png)](docs/media/vision.png) | [![Actual and estimated flight trails above the position error graph for all five drones](docs/media/telemetry.png)](docs/media/telemetry.png) |
 | Press **V** to compare camera processing across aircraft. | Open **Telemetry** and select **Position error (m)** to compare tracking accuracy. |
 
-To reproduce the demos, choose **Arrow**, **Centralized** and one cycle. Use **Shift+B** for the light background and enable **Actual trail** under **Overlays**.
+The main demo opens with **Arrow**, then runs **Diamond** and **Square**. Choose **Centralized** and one cycle to try each formation. Use **Shift+B** for the light background and enable **Actual trail** under **Overlays**.
+
+[Watch the five-drone collision and slow-motion replays](#rotor-strikes-and-collision-demo)
 
 ### First flight
 
@@ -322,6 +324,12 @@ transport, device discovery, packet capture or physical aircraft are involved.
 The Go2 dashboard and its ROS graph are independent of this lab.
 
 ## Rotor strikes and collision demo
+
+https://github.com/user-attachments/assets/a7fa0980-7710-46d5-9c2d-98665eb7ff2a
+
+In this staged five-drone simulation, MuJoCo registered contact between all ten pairs. Each drone jammed at least one rotor and fell. The overhead and close-up replays show the same impacts at one-quarter and one-fifth speed.
+
+### Built-in two-drone demo
 
 Press **K** or click **Collision demo**. For the standard starting positions
 use R first. In a fresh session only drones 1 and 3 take off. They cross on
