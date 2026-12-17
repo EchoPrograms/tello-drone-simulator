@@ -21,7 +21,7 @@ def groups(s):
         "sim",
         s,
         (
-            "ticks mat pad mapped target speed flying yaw_goal power phase limit cycle_length entry_rounds rounds commanded closest fall_until waiting_since leader single single_index central count landing fix_time notice"
+            "ticks fractional_ticks external_control mat pad_enabled pad_since mapped target speed flying yaw_goal power phase limit cycle_length entry_rounds rounds commanded closest fall_until waiting_since leader single single_index central count landing fix_time notice"
         ).split(),
     )
     for name, obj, omit in [
@@ -35,6 +35,8 @@ def groups(s):
                 "c",
                 "h",
                 "rng",
+                "vision_rng",
+                "wake_rng",
                 "filters",
                 "world",
                 "grid",
@@ -59,7 +61,15 @@ def groups(s):
 
 
 def rngs(s):
-    return s.rng, s.hw.rng, s.sensor_rng, s.net.rng, s.air.pressure_rng
+    return (
+        s.rng,
+        s.hw.rng,
+        s.sensor_rng,
+        s.net.rng,
+        s.air.pressure_rng,
+        s.hw.vision_rng,
+        s.hw.wake_rng,
+    )
 
 
 def encode(v):
@@ -134,7 +144,28 @@ def restore(s, path):
     updates = []
     for name, obj, keys in groups(s):
         for key in keys:
-            value = decode(r[name][key], requests)
+            if (
+                name == "sim"
+                and key in ("pad_enabled", "pad_since")
+                and key not in r[name]
+            ):
+                value = (
+                    np.full(5, bool(r[name]["pad"]))
+                    if key == "pad_enabled"
+                    else np.zeros(5)
+                )
+            elif (name, key) == ("sim", "external_control") and key not in r[name]:
+                value = False
+            elif (name, key) == ("sim", "fractional_ticks") and key not in r[name]:
+                value = 0.0
+            elif (name, key) == ("air", "current") and key not in r[name]:
+                value = np.zeros(5)
+            elif (name, key) == ("damage", "contacts_now") and key not in r[name]:
+                value = set()
+            elif key not in r[name]:
+                raise ValueError(f"Snapshot missing {name}.{key}")
+            else:
+                value = decode(r[name][key], requests)
             old = getattr(obj, key)
             if (
                 isinstance(old, np.ndarray)

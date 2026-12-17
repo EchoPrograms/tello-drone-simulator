@@ -35,7 +35,7 @@ def state(s, i):
     velocity = r.T @ air.velocity[i]
     x, y, z = np.rint(air.position[i] * 100).astype(int).tolist()
     locked = s.locked(i)
-    missing = -100 if s.pad else -200
+    missing = -100 if s.pad_enabled[i] else -200
     return dict(
         t_s=round(s.data.time, 4),
         bat=round(air.charge[i] * 100),
@@ -107,6 +107,8 @@ class Link:
         key = (i, kind)
         if self.trace.get(key):
             delay = self.trace[key].popleft()
+        if not self.sim.radio.link[i]:
+            delay = -1
         if self.sim.recorder:
             self.sim.recorder.channel.writerow([self.now, i + 1, kind, delay])
         if delay < 0:
@@ -189,7 +191,7 @@ class Link:
             if self.rng.random() < loss * (5 if burst else 1) + weak * 0.018:
                 delay = -1
             delay = self.channel(i, kind, delay)
-            if delay < 0 or not self.sim.radio.link[i]:
+            if delay < 0:
                 self.drop(i, kind, data)
                 return
         self.order += 1
@@ -232,7 +234,21 @@ class Link:
         self.log(i, "received", req, req.payload if self.lab else "")
         if not s.radio.receive(i, self.now, name):
             return self.reply(req, "error landing")
+        if name in ("command", "mdirection 0", "mon", "moff", "battery?", "height?"):
+            if name in ("mon", "moff"):
+                enabled = name == "mon"
+                if enabled != s.pad_enabled[i]:
+                    s.pad_enabled[i] = enabled
+                    s.pad_since[i] = self.now
+                    s.fix_time[i] = -np.inf
+            if name in ("battery?", "height?"):
+                row = state(s, i)
+                value = str(row["bat"]) if name == "battery?" else str(row["h"]) + "cm"
+                return self.reply(req, value)
+            return self.reply(req, "ok")
         if name == "takeoff":
+            if s.flying[i]:
+                return self.reply(req, "error airborne")
             if s.air.charge[i] <= RESERVE or s.damage.damaged[i]:
                 return self.reply(req, "error unavailable")
             s.radio.reason[i] = ""
@@ -246,9 +262,16 @@ class Link:
             s.radio.descending[i] = True
             s.begin_descent(i)
         elif name == "go":
-            if not s.locked(i):
-                return self.reply(req, "error no M12")
             x, y, z, speed = req.payload
+            if not s.locked(i):
+                # Companion FlyTello.straight_from_pad describes vertical
+                # movement only if detection is enabled but the pad is absent.
+                if s.hw and s.pad_enabled[i] and z > 0:
+                    s.target[i, :2] = s.air.position[i, :2]
+                    s.target[i, 2] = z / 100
+                    s.speed[i] = speed / 100
+                    self.log(i, "height only", req, z)
+                return self.reply(req, "error no M12")
             s.target[i] = np.array((x, y, z)) / 100
             s.speed[i] = speed / 100
         elif name == "move":
@@ -265,6 +288,8 @@ class Link:
     def deliver(self, i, kind, data):
         s = self.sim
         if not s.radio.link[i]:
+            if self.lab:
+                self.lost[i] += 1
             return self.drop(i, kind, data)
         if kind == "command":
             self.accept(data)
@@ -275,7 +300,7 @@ class Link:
                 return
             req.result = result
             self.active[i] = None
-            self.errors[i] = "" if result == "ok" else result
+            self.errors[i] = result if result.startswith("error") else ""
             s.radio.ack[i] = req.name + " " + result
             self.log(i, "ack", req, result)
         elif kind == "state":

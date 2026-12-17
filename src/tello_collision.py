@@ -22,6 +22,7 @@ class RotorDamage:
         self.rubbing = np.zeros(20)
         self.force = np.zeros(6)
         self.dt = model.opt.timestep
+        self.contacts_now = set()
 
     def enable_guards(self,model):
         self.rails=np.full(model.ngeom,-1)
@@ -31,12 +32,17 @@ class RotorDamage:
                 for k in range(5):self.rails[model.geom(f"rail{i+1}_{r}_{k}").id]=4*i+r
 
     def contacts(self, model, data):
-        # Read solver impulses every 2 ms. Sum the manifold, not just its first point.
-        self.impulse *= 0.88
-        self.rubbing *= 0.95
+        # Read solver impulses every physics step. Sum the manifold, not just its first point.
+        self.impulse *= 0.88 ** (self.dt / .002)
+        self.rubbing *= 0.95 ** (self.dt / .002)
         touched = set()
+        self.contacts_now = set()
         for k, c in enumerate(data.contact):
             a, b = c.geom
+            if c.efc_address >= 0:
+                u, v = int(model.geom_bodyid[a]), int(model.geom_bodyid[b])
+                if u and v and u != v:
+                    self.contacts_now.add((min(u,v), max(u,v)))
             if hasattr(self,"rails") and c.efc_address>=0:
                 for g in (a,b):
                     j=int(self.rails[g])

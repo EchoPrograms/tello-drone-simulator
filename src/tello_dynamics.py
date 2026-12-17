@@ -37,6 +37,7 @@ class Airframe:
         self.rotation = np.tile(np.eye(3), (5, 1, 1))
         self.prev_rate = np.zeros((5, 3))
         self.specific = np.zeros((5, 3))
+        self.current = np.zeros(5)
         self.volts = np.full(5, 4.35)
         self.sag = np.zeros(5)
         self.gyro_bias = rng.normal(0, 0.002, (5, 3))
@@ -227,8 +228,12 @@ class Airframe:
             * (boost * thrust * getattr(self, "surface", 1.0))[:, None]
         )
 
-    def motors(self, demand, ctrl):
+    def motors(self, demand, ctrl, shaft_load=None):
         load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)
+        # Lab estimates shaft power from measured RPM. Using delivered
+        # thrust here would grant inefficient motors free battery life.
+        if shaft_load is not None:
+            load = shaft_load
         draw = 0.12 + 0.88 * np.mean(load**1.5, axis=1)
         self.charge = np.maximum(
             0,
@@ -236,6 +241,7 @@ class Airframe:
         )
         # Equivalent single-cell model. Current scales with motor load.
         current = (1.1 * 3600 / FULL_DISCHARGE_SECONDS) * draw
+        self.current = current
         ocv = 3.5 + 0.62 * self.charge + 0.23 * self.charge**5
         drop = current * self.resistance * (1 + 0.35 * (1 - self.charge))
         self.sag += (1 - np.exp(-CONTROL_DT / 0.8)) * (0.24 * drop - self.sag)

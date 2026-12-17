@@ -172,6 +172,9 @@ class Engine(threading.Thread):
             elif name == "sdk":
                 from lab_interfaces import command
 
+                if not self.active and not self.sim.flying.any():
+                    self.sim.stop_keepalive()
+                    self.sim.external_control = True
                 command(self.sim, *a)
                 if not self.active and self.sim.net.busy:
                     self.pending = "idle"

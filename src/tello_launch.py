@@ -1,6 +1,7 @@
 """Resolve repository flight presets without invoking a shell or hardware."""
 
 import argparse
+from copy import deepcopy
 import json
 import shlex
 import sys
@@ -123,6 +124,22 @@ def aircraft(host):
     raise ValueError("Use a simulated address from data/drone_catalog.json")
 
 
+def flight_manager(base):
+    """Keep mutable SDK class state local to one simulated script invocation."""
+    class Session(base):
+        @classmethod
+        def set_leader_flight_log(cls, terminate=False):
+            # Both the formation and main.py finalize the same leader.
+            if terminate and cls.LEADER_FLIGHT_LOG and cls.LEADER_FLIGHT_LOG[-1].get("end_time") is not None:
+                return
+            return super().set_leader_flight_log(terminate=terminate)
+
+    for name, value in vars(base).items():
+        if name.isupper() and isinstance(value, (dict, list, set)):
+            setattr(Session, name, deepcopy(value))
+    return Session
+
+
 def run_main(flight, sim, argv, control, cycles, finished):
     """Run main.py's flight logic with simulated time, transport and cycle limit."""
     path = RESEARCH / "main.py"
@@ -226,5 +243,13 @@ def run_main(flight, sim, argv, control, cycles, finished):
         if name != "line_hold":
             setattr(Pattern, name, bounded(getattr(flight.FormationPattern, name)))
     module.FormationPattern = Pattern
-    with patch.object(sys, "argv", [str(path), *argv]):
+    manager = flight_manager(flight.GlobalManager)
+    module.GlobalManager = manager
+    sdk = sys.modules[flight.GlobalManager.__module__]
+    with (
+        patch.object(sys, "argv", [str(path), *argv]),
+        patch.object(flight, "GlobalManager", manager),
+        patch.object(sdk, "GlobalManager", manager),
+        patch.object(sdk, "time", module.time),
+    ):
         module.main()

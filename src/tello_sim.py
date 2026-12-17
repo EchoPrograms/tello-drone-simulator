@@ -170,24 +170,33 @@ class SimFlight:
         self.output = None
         self.commanded = False
         self.ticks = 0
+        self.fractional_ticks = 0.
         self.power=np.zeros((5,4))
         self.closest = np.inf
         self.rng = np.random.default_rng(args.seed)
         self.pairs = np.triu_indices(5,1)
         self.landing = False
-        self.pad = False
+        self.external_control = False
+        self.pad_enabled = np.zeros(5, bool)
+        self.pad_since = np.zeros(5)
         self.air = Airframe(self.rng, self.target, self.model.opt.timestep)
         self.air.airflow = getattr(args,"airflow","indoor")
         self.air.set_pack(getattr(args,"pack","fresh"))
         self.recorder = None
-        self.net = Link(self,args.seed,getattr(args,"network","normal"))
+        defaults = self.config or {}
+        self.net = Link(self,args.seed,getattr(args,"network",defaults.get("network","normal")))
         self.radio.transport = self.net
         self.mat = "Original"
         self.waiting_since = None
-        self.optics = getattr(args,"optics",settings.CAMERA_DEFAULTS).copy()
+        self.optics = settings.CAMERA_DEFAULTS.copy()
+        for key in ("camera_fps", "window", "overhead"):
+            if key in defaults:
+                self.optics[key] = defaults[key]
+        self.optics.update(getattr(args,"optics",{}))
         self.sensor_rng = np.random.default_rng(args.seed+101)
         self.down_ids=[self.model.camera(f"down{i}").id for i in range(1,6)]
-        self.configure_position(getattr(args,"position","realistic"),getattr(args,"hfov",vision.DEFAULT_HFOV))
+        mode = "perfect" if defaults.get("profile") == "Perfect" else "realistic"
+        self.configure_position(getattr(args,"position",mode),getattr(args,"hfov",vision.DEFAULT_HFOV))
         self.floor_ids = {self.model.geom("m12").id, 0}
         if self.config:
             from lab_physics import Hardware
@@ -229,7 +238,10 @@ class SimFlight:
     def initialize_pose(self,i):
         air=self.air
         if self.hw:
-            self.hw.filters.reset(i);self.hw.pending[i]=self.hw.jobs[i]=None
+            self.hw.filters.reset(i)
+            self.hw.pending[i] = self.hw.jobs[i] = None
+            self.hw.trim[i] = 0.
+            self.hw.touch[i] = 0.
         self.fix_time[i]=-np.inf
         self.mapped[i]=self.position_mode=="perfect"
         self.trackers[i].prev=None
@@ -251,6 +263,22 @@ class SimFlight:
         if not self.flying[i]:
             self.target[i,2]=air.position[i,2]
 
+    def end_flight(self, i):
+        """Disarm without carrying an in-flight camera update into the next launch."""
+        self.flying[i] = False
+        self.radio.descending[i] = False
+        self.fix_time[i] = -np.inf
+        self.camera.times[i] = -1
+        self.trackers[i].prev = None
+        self.trackers[i].candidate = None
+        if self.hw:
+            h = self.hw
+            h.pending[i] = h.jobs[i] = None
+            h.filters.pending[i] = False
+            h.filters.flow_ticks[i] = 0
+            h.filters.flow_delta[i] = 0
+            h.touch[i] = h.trim[i] = 0
+
     def anchor(self,i,xy,angle):
         c,s=np.cos(angle),np.sin(angle)
         R=np.array([[c,-s,0],[s,c,0],[0,0,1.]])
@@ -268,11 +296,26 @@ class SimFlight:
 
     @property
     def launch_height(self):
-        # Bring the downward camera into the M12 recognition band.
+        # Same Lab target in both estimator modes. The local hover logs
+        # show ~84 cm ToF, with the sensor below the body reference.
+        if self.hw:
+            return .86
         return 1.0 if self.position_mode=="realistic" else .84
 
+    @property
+    def pad(self):
+        return bool(self.pad_enabled.any())
+
+    @pad.setter
+    def pad(self, enabled):
+        if enabled:
+            self.pad_since[~self.pad_enabled] = self.data.time
+        self.pad_enabled.fill(enabled)
+        if not enabled:
+            self.fix_time.fill(-np.inf)
+
     def locked(self,i):
-        return bool(self.pad and self.mapped[i] and self.flying[i] and (self.position_mode=="perfect"
+        return bool(self.pad_enabled[i] and self.mapped[i] and self.flying[i] and (self.position_mode=="perfect"
                     or self.data.time-self.fix_time[i] <= max(.5, 2/self.optics["camera_fps"])))
 
     def navigation(self,rotation,gyro):
@@ -306,7 +349,7 @@ class SimFlight:
                 self.trackers[i].prev=None
             attitude=air.rotation[i]
             prior=air.position[i] if self.data.time-self.fix_time[i]<1 else None
-            fix,flow=self.trackers[i].observe(image,air.position[i,2],attitude,self.pad,dt,
+            fix,flow=self.trackers[i].observe(image,air.position[i,2],attitude,self.pad_enabled[i],dt,
                                               air.velocity[i],prior,self.camera.maps["Original"],not self.mapped[i])
             if not perfect:
                 if fix is not None:
@@ -326,6 +369,7 @@ class SimFlight:
         self.leader = None
         self.fleet(5)
         self.notice = ""
+        self.external_control = False
         self.start_keepalive()
         self.radio.held.fill(False)
         self.net.reset()
@@ -376,19 +420,24 @@ class SimFlight:
                 if self.floor_ids.intersection(contact.geom):
                     i = int(max(self.model.geom_bodyid[contact.geom])) - 1
                     if i >= 0 and fw.descending[i]:
+                        # A vertical face scraping a guard cannot support a landing.
+                        normal_z = contact.frame[2] if contact.geom[0] in self.floor_ids else -contact.frame[2]
+                        if contact.efc_address < 0 or normal_z < .7:
+                            continue
                         if self.hw:
                             touched.add(i)
                             if self.hw.touch[i]<.05:continue
-                        self.flying[i] = False
-                        fw.descending[i] = False
+                        self.end_flight(i)
                         self.target[i] = self.air.position[i]
                         fw.ack[i] = "landed"
                         if fw.reason[i]:
                             print(f"{self.data.time:.2f}s drone {i+1} landed / {fw.reason[i]}")
             if self.hw:
-                for j in range(5):self.hw.touch[j]=self.hw.touch[j]+.01 if j in touched else 0.
+                for j in range(5):
+                    self.hw.touch[j] = self.hw.touch[j]+.01 if j in touched and fw.descending[j] else 0.
             if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
-                if not getattr(self,"sdk_replies",None):raise Finished
+                if not self.external_control and not self.net.busy and not getattr(self,"sdk_replies",None):
+                    raise Finished
 
     def control(self):
         self.safety()
@@ -424,9 +473,19 @@ class SimFlight:
         torque = np.column_stack((-.004*local[:,1],.004*local[:,0],-.006*error))
         torque -= gyro*[.0034,.0036,.0018]
         torque[:,2] += .0018*self.net.yaw_rate
-        thrust = MASS*acceleration[:,2]/np.maximum(.8,self.air.rotation[:,2,2])
+        mass = self.hw.mass if self.hw else MASS
+        thrust = mass*acceleration[:,2]/np.maximum(.8,self.air.rotation[:,2,2])
+        if self.hw:
+            # Bleed off lift near a measured surface so the rotor cushion and
+            # vertical trim cannot keep the feet bouncing during touchdown.
+            beam = self.air.range_cm
+            near = self.radio.descending & (beam >= 0) & (beam < 6)
+            fade = np.clip((6 - beam[near]) / 5, 0., 1.)
+            thrust[near] *= 1 - .29 * fade
+            self.hw.trim[near] *= 1 - .5 * fade
         demand = np.column_stack((thrust,torque)) @ MIX.T
-        self.power = self.air.motors(demand, self.data.ctrl)
+        shaft_load = (self.hw.rpm/self.hw.base_rpm)**2 if self.hw else None
+        self.power = self.air.motors(demand, self.data.ctrl, shaft_load)
         self.power[~self.flying] = 0
         self.damage.apply(self.power,self.data.time)
         self.data.xfrc_applied[1:,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl)
@@ -437,16 +496,28 @@ class SimFlight:
         self.closest = min(self.closest,minimum)
 
     def sleep(self, seconds):
-        for tick in range(round(seconds/self.model.opt.timestep)):
+        if seconds < 0 or not np.isfinite(seconds):
+            raise ValueError("Invalid simulation duration")
+        ticks = seconds/self.model.opt.timestep + self.fractional_ticks
+        steps = int(np.floor(ticks + 1e-9))
+        self.fractional_ticks = ticks - steps
+        for tick in range(steps):
             if self.ticks%self.stride==0:
                 self.control()
             if self.hw:self.hw.motor_step()
             else:self.data.ctrl[:] += self.air.response*(self.power.ravel()-self.data.ctrl)
             mj.mj_step(self.model,self.data)
+            previous = self.damage.contacts_now
             self.damage.contacts(self.model,self.data)
+            if self.damage.contacts_now:
+                for a,b in sorted(self.damage.contacts_now - previous):
+                    self.net.log(a-1, "aircraft contact", detail=b)
             if self.damage.damaged.any():
                 self.power[self.damage.failed]=0
-                self.flying[self.data.time>=self.damage.cutoff]=False
+                cutoff = self.data.time >= self.damage.cutoff
+                for i in np.flatnonzero(cutoff & self.flying):
+                    self.end_flight(i)
+                self.power[cutoff] = 0
             if self.position_mode=="perfect":
                 self.air.position[:]=self.xyz
                 self.air.velocity[:]=self.rates[:,:3]
@@ -568,11 +639,13 @@ class SimFlight:
     def cut_motors(self, i):
         self.net.cancel(i)
         self.net.log(i,"motor cut")
-        self.flying[i] = self.radio.descending[i] = False
+        self.end_flight(i)
         self.radio.reason[i] = "motor cut"
         self.data.ctrl.reshape(5,4)[i] = 0
-        if hasattr(self,"power"):
-            self.power[i] = 0
+        self.power[i] = 0
+        if self.hw:
+            self.hw.rpm[i] = 0
+            self.hw.armed[i] = -1
         self.fall_until = self.data.time+1
         self.notice = f"Drone {i+1} emergency motor cut"
 
@@ -584,8 +657,8 @@ class SimFlight:
         raise Finished
 
     def straight_from_pad(self, *, x, y, z, speed, pad, tello, sync=True):
-        if not self.pad or pad!="m12" or tello not in range(1,6) or speed<=0:
-            raise ValueError("Expected m12, drone 1–5 and positive speed")
+        if pad!="m12" or tello not in range(1,self.count+1) or not 10<=speed<=100 or max(abs(x),abs(y),abs(z))>500:
+            raise ValueError("Expected m12, active drone, coordinates within ±500 cm and speed 10–100 cm/s")
         if not self.central:
             phases = ("Scatter","Converge","Align")[-self.entry_rounds:]
             self.phase = phases[self.rounds] if self.rounds < len(phases) else f"Cruise {self.rounds-len(phases)+1}"
@@ -639,29 +712,41 @@ class SimFlight:
 
     def level(self, pad, sync):
         self.wait_sync()
-        self.sleep(3.5)
-        leader=self.net.telemetry[self.leader-1]
+        self.sleep(3)
+        # Snapshot delivered telemetry before the SDK's half-second pause.
+        rows = self.net.telemetry[:self.count]
+        leader=rows[self.leader-1]
+        self.sleep(.5)
         if not leader or leader["mid"]!=12:
             self.notice="Level skipped / no leader pad fix"
             return
-        for i,row in enumerate(self.net.telemetry):
+        for i,row in enumerate(rows):
             if row and row["mid"]==12 and i!=self.leader-1:
+                self.sleep(.001)
                 self.net.submit(i,"go",row["x"],row["y"],leader["z"],50)
-        self.wait_network()
+        if sync:
+            self.wait_network()
 
     def run_individual(self, behaviour, **kwargs):
         behaviour(**kwargs)
 
     def pad_detection_on(self, **kwargs):
-        self.pad = True
+        self.pad_command("mon", **kwargs)
 
     def pad_detection_off(self, **kwargs):
-        self.pad = False
-        self.fix_time.fill(-np.inf)
+        self.pad_command("moff", **kwargs)
+
+    def pad_command(self, name, tello="All", sync=True):
+        if sync and tello == "All":
+            self.wait_network()
+        for i in range(self.count):
+            if tello in ("All", i+1):
+                self.net.submit(i, name)
 
     def set_pad_direction(self, direction, **kwargs):
         if direction != "downward":
             raise ValueError(direction)
+        self.pad_command("mdirection 0", **kwargs)
 
 
 def run_builtin(flight, sim, name, control, cycles, argv):
@@ -913,6 +998,8 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
             sim.phase = "Holding position"
             while True:
                 sim.sleep(.02)
+                if not sim.flying.any() and not sim.net.busy and not getattr(sim,"sdk_replies",None):
+                    break
         elif name=="manual":
             window.pilot.begin(window.start_edit)
             window.start_edit = False

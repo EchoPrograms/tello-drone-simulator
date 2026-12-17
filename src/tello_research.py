@@ -31,6 +31,9 @@ class Recorder:
         self.frame_count = 0
         self.errors = 0
         self.timeouts = 0
+        self.lost_replies = set()
+        self.ack_timeouts = 0
+        self.contacts = 0
         self.takeoffs = {}
         self.meta = dict(
             format=1,
@@ -88,13 +91,18 @@ class Recorder:
 
     def event(self, item):
         self.commands.writerow(item)
-        t, i, _, event, name, detail = item
+        t, i, seq, event, name, detail = item
+        if event == "aircraft contact":
+            self.contacts += 1
+        if event == "reply lost":
+            self.lost_replies.add(seq)
         if self.study and event == "auto-land":
             self.study.events.append(item)
         if event == "timeout":
             self.timeouts += 1
+            self.ack_timeouts += int(seq in self.lost_replies)
         if event == "ack":
-            if detail != "ok":
+            if detail.startswith("error"):
                 self.errors += 1
             elif name == "takeoff":
                 self.takeoffs.setdefault(int(i), t)
@@ -177,6 +185,8 @@ class Recorder:
                 min_gap_m=float(s.closest) if math.isfinite(s.closest) else None,
                 rejected=self.errors,
                 timeouts=self.timeouts,
+                lost_reply_timeouts=self.ack_timeouts,
+                aircraft_contacts=self.contacts,
                 first_hover=self.takeoffs,
                 damaged=(np.flatnonzero(s.damage.damaged) + 1).tolist(),
             )
@@ -207,6 +217,9 @@ def compare(run, reference, drone):
     times = np.array([float(row["t_s"]) - start for row in simulated])
     differences = {k: [] for k in METRICS}
     differences["relative_yaw"] = []
+    differences["relative_h"] = []
+    differences["used_battery_pct"] = []
+    baselines = {}
     origin = None
     with (run / "comparison.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -222,6 +235,14 @@ def compare(run, reference, drone):
                 real = float(actual[k])
                 model = float(simulated[j][k])
                 diff = model - real
+                if k in ("bat", "h"):
+                    base_real, base_model = baselines.setdefault(k, (real, model))
+                    metric = "relative_h" if k == "h" else "used_battery_pct"
+                    sign = 1 if k == "h" else -1
+                    first = sign * (real - base_real)
+                    second = sign * (model - base_model)
+                    differences[metric].append(second - first)
+                    writer.writerow([round(t, 4), metric, first, second, second-first])
                 if k == "yaw":
                     diff = (diff + 180) % 360 - 180
                     if origin is None:

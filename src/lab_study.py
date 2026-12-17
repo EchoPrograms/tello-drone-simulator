@@ -117,8 +117,6 @@ class Study:
         self.min_gap = None
         self.incidents = 0
         self.warning = False
-        self.start = s.data.time
-        self.active_count = s.count
         self.path = r.path
         self.stream = r.files.enter_context((r.path / "instruments.jsonl").open("w"))
         self.events = []
@@ -147,12 +145,16 @@ class Study:
                 cv2.imwrite(
                     str(self.path / "video" / f"{index}-{i}.jpg"), s.trackers[i].frame
                 )
-        if s.flying.any():
-            gap = float(m[s.flying, 17].min())
+        if s.flying.sum() >= 2:
+            pos = s.xyz[s.flying]
+            i, j = np.triu_indices(len(pos), 1)
+            gap = float(np.linalg.norm(pos[i] - pos[j], axis=1).min())
             self.min_gap = min(gap, self.min_gap if self.min_gap is not None else gap)
             if gap < 0.4 and not self.warning:
                 self.incidents += 1
             self.warning = gap < 0.4
+        else:
+            self.warning = False
         frame = [
             s.target,
             s.hw.filters.P[:, :2, :2],
@@ -180,6 +182,7 @@ class Study:
         failed = bool(
             s.damage.damaged.any()
             or s.config.get("time_limit", float("inf")) <= s.data.time
+            or r.contacts
             or r.errors
             or r.timeouts
             or self.events
@@ -197,12 +200,16 @@ class Study:
                 )
             ),
             moves=s.rounds,
-            collision=bool(s.damage.damaged.any()),
+            collision=bool(r.contacts or s.damage.damaged.any()),
             unexpected_landings=len(self.events),
             calibration_rate=len(self.locked & self.aloft) / max(1, len(self.aloft)),
             mean_error_m=float(np.mean(self.err)) if self.err else None,
             max_error_m=max(self.err, default=None),
-            pack_used_pct=float(np.mean(self.first - s.air.charge) * 100),
+            pack_used_pct=float(
+                np.mean((self.first - s.air.charge)[sorted(self.aloft)]) * 100
+            )
+            if self.aloft
+            else None,
             near_misses=self.incidents,
             airborne_min_gap_m=self.min_gap,
         )
@@ -226,6 +233,9 @@ def report(folder):
         "pack_used_pct",
         "duration",
         "near_misses",
+        "aircraft_contacts",
+        "lost_reply_timeouts",
+        "timeouts",
     ):
         x = np.array([r[key] for r in rows if r.get(key) is not None], float)
         if not len(x):

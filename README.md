@@ -97,7 +97,10 @@ body. No DJI firmware is used. Motor RPM, thrust and braking, center of mass,
 temperature, battery health, cycle aging, wear, wind and surface forces are
 engineering approximations. Collision contacts can bend blades, crush guards
 or jam motors. Guard damage changes visible shape and thrust, with fixed
-contact geometry. Landing requires sustained contact. Worn packs can reach
+contact geometry. Lab uses the configured mass for thrust demand and motor
+RPM for current, heating and charge consumption. During descent, a valid
+range below 6 cm reduces lift. Disarming still requires sustained contact
+with an upward-facing surface. A wall scrape cannot count as touchdown. Worn packs can reach
 reserve earlier than the nominal fresh 7–8 minute flight.
 
 Realistic begins in a local frame with unknown horizontal position and yaw.
@@ -127,8 +130,14 @@ number of trials and perturbation ranges. Progress appears in Console.
 Report files contain per-trial results, command failures, damaged aircraft,
 airborne spacing, acquisition fraction, mapped error, reserve use and
 duration. Success requires command completion without timeouts, rejections,
-damage or unexpected landing. Inspect separation separately. Collision
-counts reflect damage. Confidence intervals use Wilson intervals for binary
+aircraft contact, damage or unexpected landing. Inspect separation separately.
+The aircraft_contacts field counts contact onsets at the physics rate, including
+guard bumps and contact with parked aircraft. The collision flag includes
+these contacts and jammed rotors. The airborne minimum samples only pairs
+with both motors armed at the 10 Hz recording rate. The overall minimum also
+includes parked aircraft. Pack consumption averages only aircraft that flew.
+Lost reply timeouts are a subset of all timeouts. A command can execute even
+if the acknowledgment never arrives. Confidence intervals use Wilson intervals for binary
 outcomes and approximate normal intervals for other means. Use independent
 trials and sufficient samples before interpreting rates.
 
@@ -173,7 +182,14 @@ for a read-only relay. Windows uses loopback directly.
 Open http://127.0.0.1:18760 for the fleet or /state for JSON. Local programs
 can send commands to UDP 127.0.0.1 ports 18889–18893 in aircraft order when
 the SDK is enabled. Supported commands include command, battery?, height?,
-mon, moff, takeoff, land, cw, ccw, axis moves and go x y z speed m12.
+mon, moff, mdirection 0, takeoff, land, cw, ccw, axis moves and go x y z speed m12.
+Commands and replies including queries go through each aircraft's simulated
+radio queue. Standalone SDK and Experiment clients must supply their own
+keepalive traffic. During a long hover, send a command such as battery? to
+each airborne aircraft every few simulated seconds. The default watchdog
+starts descent after 10 simulated seconds without a received command.
+The formation scripts manage their own keepalives. Pad detection is per
+aircraft. Sending takeoff twice while flying returns error airborne.
 This is a subset of the SDK. It does not emulate discovery, Wi-Fi association
 or hardware video sockets. Use trusted local clients only.
 
@@ -431,15 +447,20 @@ binary mask. Flow shows tracked pixel motion between frames.
 
 Changing the mat changes the camera input. In Realistic mode, Slate and Grid
 let you demonstrate drift without M12 markers. New pad moves require a fix
-within 0.5 seconds. Otherwise the drone replies `error no M12`. A previous
-target can remain active after the client stops waiting. Loss of a visual
+within 0.5 seconds. Otherwise the drone replies `error no M12`. In Lab,
+with detection enabled and a positive altitude, only the altitude request
+takes effect. This follows the companion SDK's straight_from_pad docstring.
+The radio log records the partial move as height only. The rejected XY
+request is never silently retried. A previous target can remain active
+after the client stops waiting. Loss of a visual
 fix alone does not trigger a landing. L requests landing and R resets.
 
 Hotkeys apply immediately. Save in Settings for the next launch. The CLI accepts
 `--position realistic`, `--position perfect` and `--down-hfov 70`.
-Use M and T for a single manual takeoff, then V and G. Realistic takeoff targets
-1 m to acquire the map. Perfect keeps the former 84 cm takeoff. Both retain
-the same motor and contact dynamics.
+Use M and T for a single manual takeoff, then V and G. The classic model
+targets 1 m in Realistic and 84 cm in Perfect. Lab uses an 86 cm body
+reference in both modes, based on the roughly 84 cm range in the local
+hover recording and the sensor mounting offset.
 
 The [Tello EDU specifications](https://www.ryzerobotics.com/tello-edu/specs)
 list 720p30 video and 82.6° FOV. The front camera model uses 1280×720 and
@@ -535,7 +556,8 @@ The first physical sample aligns to the first acknowledged takeoff or to
 the recording start if unavailable. The nearest sample within 250 ms is
 used over the overlapping interval. comparison.csv pairs measurements and
 metrics.json reports mean absolute and root mean square errors. Relative
-yaw removes initial heading offsets. The movement log informed the scripted
+yaw removes initial heading offsets. Relative height and battery use
+compare changes from the first paired sample while preserving raw errors. The movement log informed the scripted
 yaw rates, so this comparison is not independent validation.
 
 **Network profiles** simulate messages in-process without opening sockets.

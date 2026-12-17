@@ -28,6 +28,9 @@ class Hardware:
         self.s = s
         self.c = config
         self.rng = np.random.default_rng(seed + 522)
+        # Rendering debug images must not change range noise or wake forces.
+        self.vision_rng = np.random.default_rng(seed + 523)
+        self.wake_rng = np.random.default_rng(seed + 524)
         self.h = [config["hardware"][name] for name in s.colors]
 
         def value(k):
@@ -178,7 +181,7 @@ class Hardware:
         a = s.air
         c = self.c
         v = s.data.xfrc_applied[1:]
-        self.current[:] = 0.9 + 7 * np.mean((self.rpm / self.base_rpm) ** 3, axis=1)
+        self.current[:] = a.current
         self.temperature += (
             0.01
             * (
@@ -208,7 +211,9 @@ class Hardware:
         )
         v[:, 3:] += (c["wake"] - 1) * a.wake_torque
         v[:, 2] -= (c["wake"] - 1) * a.wake
-        v[:, :3] += self.rng.normal(size=(5, 3)) * a.wake[:, None] * 0.09 * c["wake"]
+        v[:, :3] += (
+            self.wake_rng.normal(size=(5, 3)) * a.wake[:, None] * 0.09 * c["wake"]
+        )
         thrust = s.data.ctrl.reshape(5, 4).sum(1)
         for k, p, size in self.world:
             delta = s.xyz - p
@@ -314,7 +319,9 @@ class Hardware:
             )
         sigma = np.sqrt(1.5 + 0.045 * np.maximum(0, img)) * c["noise"] / self.quality[i]
         return np.clip(
-            img + self.rng.standard_normal(img.shape, dtype=np.float32) * sigma, 0, 255
+            img + self.vision_rng.standard_normal(img.shape, dtype=np.float32) * sigma,
+            0,
+            255,
         ).astype("uint8")
 
     def analyze(self, i):
@@ -344,6 +351,9 @@ class Hardware:
             self.ms[i] += ms
             self.pending[i] = self.jobs[i] = None
             s.trackers[i] = tr
+            if not s.pad_enabled[i] or stamp < s.pad_since[i]:
+                fix = None
+                tr.state = "Flow" if flow is not None else "IMU"
             if not perfect:
                 if fix is not None and not s.mapped[i]:
                     # Propagate the first map fix by the estimated local
@@ -366,20 +376,25 @@ class Hardware:
                 if accepted:
                     s.fix_time[i] = stamp
                 else:
-                    a.missed += 1
+                    if fix is not None:
+                        tr.state = "Rejected"
+                    if s.pad_enabled[i]:
+                        a.missed += 1
         if t + 1e-8 < self.next_frame[i] or self.pending[i] is not None:
             return
-        self.next_frame[i] = max(t, self.next_frame[i]) + 1 / (
-            s.optics["camera_fps"] * self.imu_rate[i]
-        )
-        if self.rng.random() < self.c["drop"]:
+        # Keep fractional frame phase at rates that do not divide 100 Hz.
+        # Skip missed deadlines while a previous exposure is in flight.
+        period = 1 / (s.optics["camera_fps"] * self.imu_rate[i])
+        late = max(0, int((t + 1e-8 - self.next_frame[i]) / period))
+        self.next_frame[i] += (late + 1) * period
+        if self.vision_rng.random() < self.c["drop"]:
             self.drops[i] += 1
             return
         start = time.perf_counter()
         frame, dt = s.camera.capture(i, s.mat, s.shades)
         frame = self.image(i, frame, dt)
         self.ms[i] = (time.perf_counter() - start) * 1000
-        delay = self.c["delay_ms"] * 0.001 * self.rng.uniform(0.8, 1.2)
+        delay = self.c["delay_ms"] * 0.001 * self.vision_rng.uniform(0.8, 1.2)
         # Center the pose on the exposure instead of the readout time.
         age = min(dt, self.s.optics["shutter_ms"] * 0.001) * 0.5
         pos = a.position[i] - age * a.velocity[i]
@@ -394,8 +409,10 @@ class Hardware:
             attitude,
             pos,
             a.velocity[i].copy(),
-            s.pad,
-            t - s.fix_time[i] < 1,
+            bool(s.pad_enabled[i]),
+            # A prior seeds only the low-altitude texture search. A fresh
+            # visual match and the covariance gate are both still required.
+            bool(s.mapped[i] and np.isfinite(s.fix_time[i])),
             not s.mapped[i],
         )
         self.jobs[i] = self.analyze(i)

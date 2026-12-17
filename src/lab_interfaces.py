@@ -8,24 +8,35 @@ import numpy as np
 def command(s, i, line, answer):
     try:
         key, *words = line.lower().split()
-        if key == "command":
-            s.net.ping(i)
-            return answer("ok")
-        if key == "battery?":
-            return answer(str(round(100 * s.air.charge[i])))
-        if key == "height?":
-            return answer(str(round(100 * s.air.position[i, 2])) + "cm")
-        if key in ("mon", "moff"):
-            s.pad = key == "mon"
-            return answer("ok")
-        if key in ("takeoff", "land"):
+        if key == "mdirection" and words == ["0"]:
+            key, words = "mdirection 0", []
+        if (
+            key
+            in (
+                "command",
+                "mdirection 0",
+                "battery?",
+                "height?",
+                "mon",
+                "moff",
+                "takeoff",
+                "land",
+            )
+            and not words
+        ):
             req = s.net.submit(i, key)
-        elif key in ("cw", "ccw"):
+        elif key in ("cw", "ccw") and len(words) == 1:
+            degrees = int(words[0])
+            if not 1 <= degrees <= 360:
+                return answer("error")
             req = s.net.submit(
-                i, "rotate", math.radians(int(words[0])) * (-1 if key == "cw" else 1)
+                i, "rotate", math.radians(degrees) * (-1 if key == "cw" else 1)
             )
         elif key == "go" and len(words) == 5 and words[4] == "m12":
-            req = s.net.submit(i, "go", *map(int, words[:4]))
+            x, y, z, speed = map(int, words[:4])
+            if max(abs(x), abs(y), abs(z)) > 500 or not 10 <= speed <= 100:
+                return answer("error")
+            req = s.net.submit(i, "go", x, y, z, speed)
         else:
             directions = {
                 "forward": [1, 0, 0],
@@ -35,9 +46,13 @@ def command(s, i, line, answer):
                 "up": [0, 0, 1],
                 "down": [0, 0, -1],
             }
+            if len(words) != 1 or not 20 <= int(words[0]) <= 500:
+                return answer("error")
             req = s.net.submit(
                 i, "move", *(np.array(directions[key]) * int(words[0]) * 0.01)
             )
+        if req.result:
+            return answer(req.result)
         s.sdk_replies = getattr(s, "sdk_replies", []) + [(req, answer)]
     except (ValueError, IndexError, OverflowError, KeyError):
         answer("error")
@@ -140,6 +155,10 @@ class Experiment:
             ),
         )
 
+        # Standalone SDK clients supply their own heartbeat.
+        self.sim.stop_keepalive()
+        self.sim.external_control = True
+
     def send(self, drone, line):
         if drone not in range(1, 6):
             raise ValueError("Choose drone 1 to 5")
@@ -153,7 +172,7 @@ class Experiment:
 
     def step(self, seconds=0.1):
         self.sim.sleep(seconds)
-        return self.sim.net.telemetry.copy()
+        return [row.copy() if row else None for row in self.sim.net.telemetry]
 
 
 def bag(playback):
