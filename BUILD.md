@@ -1,0 +1,48 @@
+# Building the simulator
+
+Both x86-64 targets build on a Linux x86-64 host. For Windows development,
+use WSL2 with a Linux checkout or cross-compile from Linux. Run commands
+at the repository root. Builds download CPython and the pinned binary
+packages in requirements.txt using uv. No drone repository is needed to build.
+
+## Linux
+
+Install Bash, uv, librsvg (rsvg-convert), GNU tar, gzip and coreutils.
+On Ubuntu with uv installed, run
+
+    sudo apt install librsvg2-bin tar gzip bubblewrap
+    tools/build.sh linux
+    ./build/linux/tello-sim
+
+The output is build/tello-simulator-linux-x64.tar.gz. The viewer needs an
+X11 or XWayland session, OpenGL and permission to create user namespaces.
+
+## Windows
+
+Install Bash, uv, librsvg, Clang, LLVM (llvm-dlltool), LLD and zip.
+On Ubuntu or Ubuntu under WSL2 with uv installed, run
+
+    sudo apt install librsvg2-bin clang llvm lld zip
+    tools/build.sh windows
+
+If your distribution versions LLVM commands, add its bin directory to PATH
+first, for example with `export PATH="$(llvm-config --bindir):$PATH"`.
+Copy build/tello-simulator-windows-x64.zip to Windows and extract it.
+Run TelloSimulator.exe from the extracted directory. The launcher uses
+the bundled Windows Python. Keep runtime, src and assets alongside it.
+
+## Development
+
+Run `tools/build.sh` to produce both archives and build/SHA256SUMS.
+For source-only changes after a full build, use
+`tools/build.sh linux --reuse-runtime` or `tools/build.sh windows --reuse-runtime`.
+Rebuild without that flag after changing dependencies. The script replaces
+the generated runtime and application files. Keep your edits in src and assets.
+
+To run tests after building Linux, set TELLO_REPO to a trusted checkout.
+
+    export TELLO_REPO=/path/to/drone-swarm-research
+    PYTHONPATH=src build/linux/runtime/bin/python3.10 -B -m unittest discover -s tests
+    ./build/linux/tello-sim --repo "$TELLO_REPO" --headless --position perfect column
+
+For release verification run `(cd build && sha256sum -c SHA256SUMS)`.

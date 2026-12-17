@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -eu
+export TELLO_LAUNCH_CWD=$PWD
+base=$(cd -- "$(dirname -- "$0")" && pwd -P)
+cd "$base"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/tello-simulator"
+mkdir -p "$base/sim-runs/.cache" "$config"
+if [[ -x runtime/bin/python3.10 ]]; then
+    python="$base/runtime/bin/python3.10"
+elif [[ -x build/linux/runtime/bin/python3.10 ]]; then
+    python="$base/build/linux/runtime/bin/python3.10"
+elif [[ -x ../.venv/bin/python ]]; then
+    python="$base/../.venv/bin/python"
+else
+    python="$base/.venv/bin/python"
+fi
+if ! command -v bwrap >/dev/null; then
+    echo "Please install bubblewrap to run the offline simulator." >&2
+    exit 1
+fi
+exec bwrap --unshare-net --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
+  --bind "$base/sim-runs" "$base/sim-runs" --bind "$config" "$config" \
+  --setenv TMPDIR "$base/sim-runs" --setenv XDG_CACHE_HOME "$base/sim-runs/.cache" --setenv GSETTINGS_BACKEND memory \
+  "$python" -EsBu -X utf8 "$base/src/start.py" "$@"

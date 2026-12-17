@@ -1,0 +1,43 @@
+"""Offline launcher and long waypoint regression tests."""
+
+import unittest
+from types import SimpleNamespace
+
+import numpy as np
+
+import tello_launch as launcher
+import tello_settings as settings
+from tello_sim import Finished, SimFlight
+
+
+class FlightPresets(unittest.TestCase):
+    def test_override_controller(self):
+        a = launcher.preset("column")
+        b = dict(a, args="--formation column --control decentralized")
+        self.assertEqual(launcher.resolve(a, "centralized")[1], "centralized")
+        self.assertEqual(launcher.resolve(b, "centralized")[1], "decentralized")
+        old = dict(
+            version=1,
+            control="centralized",
+            scripts=[dict(label="Col", source='run("column")')],
+        )
+        self.assertEqual(settings.validate(old)["scripts"][0], dict(a, label="Col"))
+
+    def test_wait_past_old_cutoff(self):
+        sim = SimFlight(None, SimpleNamespace(cycles=1, seed=42, position="perfect"))
+        sim.single = True
+        sim.takeoff()
+        start = sim.data.time
+        sim.queued[0] = (start + 19, sim.target[0] + [0.35, 0, 0], 0.45)
+        sim.settle()
+        self.assertGreater(sim.data.time - start, 18)
+        self.assertLess(np.linalg.norm(sim.xyz[0] - sim.target[0]), 0.055)
+        self.assertIsNone(sim.waiting_since)
+        sim.viewer = SimpleNamespace(stop=True, vision_debug=False, sync=lambda: None)
+        with self.assertRaises(Finished):
+            sim.settle()
+        self.assertIsNone(sim.waiting_since)
+
+
+if __name__ == "__main__":
+    unittest.main()

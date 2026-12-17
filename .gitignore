@@ -1,0 +1,12 @@
+/build/linux/
+/build/windows/
+/.wine-test/
+logs/
+sim-runs/
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+
+/build/*.tar.gz
+/build/*.zip

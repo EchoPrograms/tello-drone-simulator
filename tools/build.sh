@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Build both portable x86-64 folders on Linux. Run with --reuse-runtime to refresh app files only.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build/{linux,windows}
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+rsvg-convert --width 4096 assets/tello-pad.svg -o assets/tello-pad.png
+case ${1:-all} in
+  linux|windows) targets=("$1"); shift ;;
+  all) targets=(linux windows); if (( $# )); then shift; fi ;;
+  --reuse-runtime) targets=(linux windows) ;;
+  *) echo "Usage: tools/build.sh [linux|windows|all] [--reuse-runtime]" >&2; exit 2 ;;
+esac
+[[ $# == 0 || ( $# == 1 && $1 == --reuse-runtime ) ]] || exit 2
+for os in "${targets[@]}"; do
+  dest="build/$os"
+  if [[ ${1:-} != --reuse-runtime ]]; then
+    if [[ $os == linux ]]; then
+      target=linux-x86_64-gnu
+      site=lib/python3.10/site-packages
+      platform=x86_64-manylinux_2_28
+    else
+      target=windows-x86_64-none
+      site=Lib/site-packages
+      platform=windows
+    fi
+    key="cpython-3.10.22-$target"
+    uv python install --install-dir "$temp/$os" --no-bin "$key"
+    folder="$temp/$os/$key"
+    if [[ $os == windows ]]; then rm -f "$folder/python"; fi
+    uv pip install --target "$folder/$site" --python-version 3.10 --python-platform "$platform" --only-binary :all: -r requirements.txt
+    rm -rf "$dest/runtime"
+    mv "$folder" "$dest/runtime"
+  fi
+  test -d "$dest/runtime"
+  rm -rf "$dest/src" "$dest/assets"
+  mkdir -p "$dest"/{src,assets}
+  cp src/*.py "$dest/src/"
+  cp assets/tello-pad.png "$dest/assets/"
+  cp README.md BUILD.md requirements.txt "$dest/"
+  if [[ $os == linux ]]; then
+    cp tello-sim build/linux/
+    if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
+      (cd build/linux && tar -czf "$temp/linux.tar.gz" tello-sim assets runtime src README.md BUILD.md requirements.txt)
+      mv "$temp/linux.tar.gz" build/tello-simulator-linux-x64.tar.gz
+    fi
+    continue
+  fi
+  clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -c tools/windows.c -o "$temp/start.obj"
+  printf 'LIBRARY KERNEL32.dll\nEXPORTS\nGetModuleFileNameW\nGetCommandLineW\nCreateProcessW\nWaitForSingleObject\nGetExitCodeProcess\nExitProcess\n' > "$temp/kernel.def"
+  llvm-dlltool -m i386:x86-64 -d "$temp/kernel.def" -l "$temp/kernel.lib"
+  lld-link /entry:start /subsystem:console /nodefaultlib /out:build/windows/TelloSimulator.exe "$temp/start.obj" "$temp/kernel.lib"
+  if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
+    (cd build/windows && zip -qr "$temp/windows.zip" TelloSimulator.exe assets runtime src README.md BUILD.md requirements.txt && mv "$temp/windows.zip" ../tello-simulator-windows-x64.zip)
+  fi
+done
+if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
+  (cd build && shopt -s nullglob && sha256sum tello-simulator-*.tar.gz tello-simulator-*.zip > SHA256SUMS)
+fi
