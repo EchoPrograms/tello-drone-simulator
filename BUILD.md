@@ -47,3 +47,20 @@ To run tests after building Linux, set TELLO_REPO to a trusted checkout.
     ./build/linux/tello-sim --repo "$TELLO_REPO" --headless --position perfect column
 
 For release verification run `(cd build && sha256sum -c SHA256SUMS)`.
+
+## Release verification
+
+After building, run both flight modes and replay one of the printed
+recording folders. From the source directory on Linux use
+
+    ./build/linux/tello-sim --repo "$TELLO_REPO" column --position realistic --headless --record
+    ./build/linux/tello-sim column --position realistic --control decentralized --headless --record
+    ./build/linux/tello-sim --headless --replay flight-REPLACE_WITH_RUN_ID
+
+On Windows run these commands in PowerShell.
+
+    .\build\windows\TelloSimulator.exe --repo "C:\path\to\drone-swarm-research" --headless column --record
+    .\build\windows\TelloSimulator.exe --headless --replay flight-REPLACE_WITH_RUN_ID
+
+Attach the two archives and build/SHA256SUMS to the corresponding release.
+Keep local settings, recordings and companion files out of the archives.

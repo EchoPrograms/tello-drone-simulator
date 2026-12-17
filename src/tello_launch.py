@@ -151,13 +151,14 @@ def run_main(flight, sim, argv, control, cycles, finished):
         checks = module.preflight
 
         def gate(drone, serials):
+            sim.sleep(.5)
             rows = [
                 checks.ProbeResult(
                     i + 1,
                     sn,
                     sim.colors[i],
-                    bool(sim.radio.link[i]),
-                    int(100 * sim.air.charge[i]),
+                    bool(sim.net.telemetry[i] and sim.data.time-sim.net.telemetry[i]["t_s"]<.4),
+                    sim.net.telemetry[i]["bat"] if sim.net.telemetry[i] else None,
                     "simulated",
                 )
                 for i, sn in enumerate(serials)

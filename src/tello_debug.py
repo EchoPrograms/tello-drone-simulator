@@ -8,13 +8,11 @@ import numpy as np
 def ghosts(scene, sim):
     cyan = np.array([0.08, 1.0, 0.96, 0.42], np.float32)
     for i, center in enumerate(sim.air.position):
+        if not sim.mapped[i]:
+            continue
         if scene.maxgeom - scene.ngeom < 10:
             break
-        rot = (
-            sim.data.xmat[i + 1].reshape(3, 3)
-            @ cv.Rodrigues(sim.air.attitude_bias[i])[0]
-        )
-
+        rot = sim.air.rotation[i]
         def add(kind, size, pos):
             geom = scene.geoms[scene.ngeom]
             mj.mjv_initGeom(geom, kind, np.array(size), pos, rot.ravel(), cyan)
@@ -87,14 +85,14 @@ def camera(sim, i, width, height, context, view):
             panel[26:266] = render_frame(t, kind)
             text(
                 285,
-                f"{t.state}    {t.matches} matches   /   {len(t.pixels)} dots",
+                f"{t.state}   {t.matches}/{len(t.pixels)} dots   ToF {sim.air.range_cm[i]:.0f} cm",
                 (117, 247, 222),
             )
             err = 100 * np.linalg.norm(sim.air.position[i] - sim.xyz[i])
             pos = sim.air.position[i] * 100
             text(
                 304,
-                f"Est {pos[0]:.0f} {pos[1]:.0f} {pos[2]:.0f} cm   /   error {err:.1f} cm",
+                f"Est {pos[0]:.0f} {pos[1]:.0f} {pos[2]:.0f} cm   /   error {err:.1f} cm" if sim.mapped[i] else "Map position and yaw unknown",
             )
             text(
                 322,

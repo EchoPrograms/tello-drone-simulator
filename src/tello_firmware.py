@@ -21,6 +21,7 @@ class Firmware:
         self.keepalive = True
         self.next_ping = 0.0
         self.monitor = False
+        self.transport = None
 
     def receive(self, i, now, command):
         if not self.link[i] or self.descending[i]:
@@ -35,7 +36,10 @@ class Firmware:
             for i in np.flatnonzero(
                 flying & ~self.held & (now - self.last >= self.QUIET)
             ):
-                self.receive(i, now, "keepalive")
+                if self.transport:
+                    self.transport.ping(i)
+                else:
+                    self.receive(i, now, "keepalive")
         lost = self.monitor and leader is not None and not self.link[leader - 1]
         for i in np.flatnonzero(flying & ~self.descending):
             if charge[i] <= RESERVE:
@@ -64,9 +68,11 @@ class Firmware:
                 else "ground"
             )
             link = "ok" if self.link[i] else "lost"
-            detail = self.reason[i] or self.ack[i]
+            state_packet = sim.net.telemetry[i]
+            freshness = f"{sim.data.time-state_packet['t_s']:.1f}s" if state_packet else "--"
+            detail = self.reason[i] or sim.net.errors[i] or self.ack[i]
             lines.append(
                 f"{'>' if i == selected else ' '} {i + 1} {color:<10} "
-                f"{sim.air.charge[i]:.0%}   {state}   link {link}   {detail}   {age:.1f}s"
+                f"{sim.air.charge[i]:.0%} {sim.air.volts[i]:.2f}V  {state}  {link}  {detail} {age:.1f}s  state {freshness}"
             )
         return "\n".join(lines)

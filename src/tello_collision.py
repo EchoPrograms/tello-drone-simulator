@@ -83,25 +83,21 @@ def demo(sim):
         raise ValueError("Collision demo requires connected drones 1 and 3")
     sim.phase = "Collision demo / takeoff"
     sim.pad = True
+    sim.speed[pair] = .65
     for i in pair:
-        sim.radio.receive(i, sim.data.time, "takeoff")
-    sim.flying[pair] = True
-    sim.target[pair, 2] = 1.05
-    sim.speed[pair] = 0.65
+        if not sim.flying[i]:
+            sim.net.submit(i,"takeoff")
+    sim.wait_network()
     sim.yaw_goal[pair] = [0, np.pi]
-    sim.settle()
     sim.phase = "Collision demo / staging"
-    for i, position in zip(pair, ([-0.55, 0.041], [0.55, -0.041])):
-        if sim.radio.receive(i, sim.data.time, "go"):
-            sim.target[i, :2] = position
-    sim.settle()
-    sim.sleep(0.65)
+    for i, sign in zip(pair, (1,-1)):
+        sim.net.submit(i,"go",-55*sign,4*sign,105 if i==0 else 107,65)
+    sim.wait_network()
+    sim.sleep(.65)
     sim.phase = "Collision demo / crossing"
-    sim.speed[pair] = 0.95
     for direction in (1, -1, 1):
-        for i, x in zip(pair, (0.55 * direction, -0.55 * direction)):
-            if sim.radio.receive(i, sim.data.time, "go"):
-                sim.target[i, 0] = x
+        for i, sign in zip(pair, (1,-1)):
+            sim.net.submit(i,"go",55*direction*sign,4*sign,105 if i==0 else 107,95)
         for _ in range(120):
             sim.sleep(0.02)
             if sim.damage.damaged.any():

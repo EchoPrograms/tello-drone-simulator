@@ -9,7 +9,6 @@ from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
-import numpy as np
 from tello_launch import aircraft
 
 
@@ -35,6 +34,7 @@ class Bench:
 
     def connect(self):
         self.sim.phase = "Connected locally"
+        self.sim.sleep(.5)
 
     def end(self):
         self.finished.set()
@@ -48,23 +48,18 @@ class Bench:
             self.sim.land()
 
     def get_battery(self):
-        return round(self.sim.air.charge[self.index]*100)
+        return self.get_current_state()["bat"]
 
     def get_current_state(self):
-        rotation = self.sim.data.xmat[self.index+1].reshape(3,3)
-        east, north, up = self.sim.air.velocity[self.index]
-        return dict(bat=self.get_battery(), h=round(self.sim.air.position[self.index,2]*100),
-                    tof=int(self.sim.air.range_cm[self.index]),baro=round(self.sim.air.barometer[self.index],3),
-                    pitch=round(math.degrees(math.asin(np.clip(-rotation[2,0],-1,1)))),
-                    roll=round(math.degrees(math.atan2(rotation[2,1],rotation[2,2]))),
-                    yaw=round(math.degrees(math.atan2(rotation[1,0],rotation[0,0]))),
-                    vgx=round(east*100),vgy=round(north*100),vgz=round(up*100))
+        packet=self.sim.net.telemetry[self.index]
+        if packet is None:
+            raise RuntimeError("No simulated telemetry")
+        return packet.copy()
 
     def move(self, name, direction, cm):
-        self.sim.phase = name
-        if self.sim.radio.receive(self.index,self.time(),"move"):
-            self.sim.target[self.index] += np.asarray(direction)*cm/100
-        self.sim.settle()
+        self.sim.phase=name
+        self.sim.net.submit(self.index,"move",*(v*cm/100 for v in direction))
+        self.sim.wait_network()
 
     def move_up(self, cm):
         self.move("Up", (0,0,1), cm)
@@ -92,13 +87,8 @@ class Bench:
 
     def rotate(self, degrees):
         self.sim.phase = "Turn"
-        if not self.sim.radio.receive(self.index,self.time(),"rotate"):
-            return
-        start = self.sim.yaw_goal[self.index]
-        for step in range(1,101):
-            self.sim.yaw_goal[self.index] = start+math.radians(degrees)*step/100
-            self.sim.sleep(.02)
-        self.sim.sleep(1)
+        self.sim.net.submit(self.index,"rotate",math.radians(degrees))
+        self.sim.wait_network()
 
 
 def run_script(root, name, sim, argv=()):

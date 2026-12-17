@@ -1,4 +1,7 @@
 import argparse
+import json
+from pathlib import Path
+import tello_research as research
 import sys
 import time
 from contextlib import contextmanager
@@ -6,8 +9,8 @@ from functools import lru_cache
 from tello_paths import ROOT
 from types import ModuleType, SimpleNamespace
 from tello_firmware import Firmware
+from tello_link import Link, PROFILES
 
-import cv2
 import mujoco as mj
 import numpy as np
 
@@ -16,7 +19,7 @@ import tello_launch as launcher
 import tello_vision as vision
 import tello_collision
 from tello_body import assets, catalog, visuals
-from tello_dynamics import MASS, RADIUS, RESERVE, Airframe
+from tello_dynamics import MASS, RADIUS, RESERVE, Airframe, ranges
 from tello_scripts import execute
 
 RESEARCH = launcher.RESEARCH
@@ -113,6 +116,8 @@ class Finished(Exception):
 class SimFlight:
     def __init__(self, plan, args):
         self.colors = COLORS
+        shades = {"BLUE":55,"RED":88,"GREEN":155,"BLACK":25,"YELLOW":210}
+        self.shades = [shades[c.removesuffix("-NEW")] for c in COLORS]
         self.model = scene(getattr(args, "starts", PARK_X_CM))
         self.radio = Firmware()
         self.leader = None
@@ -124,7 +129,8 @@ class SimFlight:
         mj.mj_forward(self.model,self.data)
         self.xyz = self.data.qpos.reshape(5,7)[:,:3]
         self.rates = self.data.qvel.reshape(5,6)
-        self.target = self.xyz.copy()
+        self.target = np.zeros((5,3))
+        self.mapped = np.zeros(5,bool)
         self.speed = np.full((5,1),.45)
         self.viewer = None
         self.rounds = 0
@@ -135,7 +141,7 @@ class SimFlight:
         self.single_index=0
         self.central = False
         self.flying = np.zeros(5,dtype=bool)
-        self.yaw_goal = np.arctan2(self.data.xmat[1:,3],self.data.xmat[1:,0])
+        self.yaw_goal = np.zeros(5)
         self.phase = "Ready"
         self.output = None
         self.commanded = False
@@ -145,8 +151,10 @@ class SimFlight:
         self.pairs = np.triu_indices(5,1)
         self.landing = False
         self.pad = False
-        self.air = Airframe(self.rng, self.xyz, self.model.opt.timestep)
-        self.queued = {}
+        self.air = Airframe(self.rng, self.target, self.model.opt.timestep)
+        self.recorder = None
+        self.net = Link(self,args.seed,getattr(args,"network","normal"))
+        self.radio.transport = self.net
         self.mat = "Original"
         self.waiting_since = None
         self.optics = getattr(args,"optics",settings.CAMERA_DEFAULTS).copy()
@@ -160,6 +168,7 @@ class SimFlight:
             return
         if optics is not None:
             self.optics=optics.copy()
+        previous_mode=getattr(self,"position_mode",None)
         self.position_mode=mode
         self.hfov=hfov
         self.model.cam_fovy[self.down_ids]=vision.vfov(hfov)
@@ -169,23 +178,70 @@ class SimFlight:
         self.camera=vision.Camera(texture,hfov,self.sensor_rng,self.optics)
         if previous is not None and self.optics["auto_exposure"]:
             self.camera.gain[:]=previous.gain
+        self.fix_time = np.full(5,-np.inf)
         self.trackers=[vision.Tracker(ref,hfov) for _ in range(5)]
-        if mode=="perfect":
-            self.air.position[:]=self.xyz
-            self.air.velocity[:]=self.rates[:,:3]
+        if mode!=previous_mode:
+            for i in range(5):
+                self.initialize_pose(i)
+
+    def initialize_pose(self,i):
+        air=self.air
+        self.fix_time[i]=-np.inf
+        self.mapped[i]=self.position_mode=="perfect"
+        self.trackers[i].prev=None
+        self.trackers[i].candidate=None
+        self.trackers[i].heading_delta=None
+        air.prev_rate[i]=0
+        if self.mapped[i]:
+            air.position[i]=self.xyz[i]
+            air.velocity[i]=self.rates[i,:3]
+            air.rotation[i]=self.data.xmat[i+1].reshape(3,3)
+        else:
+            # Start in a local, level frame with no launch coordinates or
+            # compass reference. The first range/barometer sample supplies Z.
+            air.position[i,:2]=0
+            air.velocity[i,:2]=0
+            air.rotation[i]=np.eye(3)
+        self.yaw_goal[i]=air.yaw[i]
+        self.target[i,:2]=air.position[i,:2]
+        if not self.flying[i]:
+            self.target[i,2]=air.position[i,2]
+
+    def anchor(self,i,xy,angle):
+        c,s=np.cos(angle),np.sin(angle)
+        R=np.array([[c,-s,0],[s,c,0],[0,0,1.]])
+        air=self.air
+        # Transform outstanding relative goals along with the estimator so
+        # acquiring map coordinates cannot pull a hovering aircraft sideways.
+        self.target[i,:2]=xy+R[:2,:2]@(self.target[i,:2]-air.position[i,:2])
+        air.position[i,:2]=xy
+        air.velocity[i]=R@air.velocity[i]
+        air.rotation[i]=R@air.rotation[i]
+        self.yaw_goal[i]+=angle
+        self.mapped[i]=True
+        self.trackers[i].prev=None
+        self.net.log(i,"M12 acquired",detail=round(float(np.rad2deg(air.yaw[i])),2))
 
     @property
     def launch_height(self):
         # Bring the downward camera into the M12 recognition band.
         return 1.0 if self.position_mode=="realistic" else .84
 
-    def navigation(self,rotation):
+    def locked(self,i):
+        return bool(self.pad and self.mapped[i] and self.flying[i] and (self.position_mode=="perfect"
+                    or self.data.time-self.fix_time[i] <= max(.5, 2/self.optics["camera_fps"])))
+
+    def navigation(self,rotation,gyro):
         air=self.air
         perfect=self.position_mode=="perfect"
-        if not perfect:
-            air.predict(self.data.qacc.reshape(5,6)[:,:3],self.flying)
+        air.sense(rotation,self.data.qacc.reshape(5,6)[:,:3])
+        if perfect:
+            air.rotation[:] = rotation
+            air.prev_rate[:] = gyro
+        else:
+            air.predict(gyro,self.flying)
         if self.ticks%25==0:
-            height=air.sample_height(self.xyz[:,2])
+            height=air.sample_height(self.xyz[:,2],ranges(self.model,self.data,self.xyz,rotation))
             if not perfect:
                 air.correct_height(height)
         if perfect and not (self.viewer and self.viewer.vision_debug):
@@ -195,12 +251,19 @@ class SimFlight:
         if (self.ticks//5*self.optics["camera_fps"])%100 >= self.optics["camera_fps"]:
             return
         for i in np.flatnonzero(self.flying):
-            image,dt=self.camera.capture(i,self.mat,self.xyz)
+            image,dt=self.camera.capture(i,self.mat,self.shades)
             if dt>.25:
                 self.trackers[i].prev=None
-            attitude=rotation[i]@cv2.Rodrigues(air.attitude_bias[i])[0]
-            fix,flow=self.trackers[i].observe(image,air.position[i,2],attitude,self.pad,dt,air.velocity[i])
+            attitude=air.rotation[i]
+            prior=air.position[i] if self.data.time-self.fix_time[i]<1 else None
+            fix,flow=self.trackers[i].observe(image,air.position[i,2],attitude,self.pad,dt,
+                                              air.velocity[i],prior,self.camera.maps["Original"],not self.mapped[i])
             if not perfect:
+                if fix is not None:
+                    if not self.mapped[i]:
+                        self.anchor(i,fix,self.trackers[i].heading_delta)
+                        flow=None
+                    self.fix_time[i]=self.data.time
                 air.correct_image(i,fix,flow)
 
     def switching(self):
@@ -215,7 +278,7 @@ class SimFlight:
         self.notice = ""
         self.start_keepalive()
         self.radio.held.fill(False)
-        self.queued.clear()
+        self.net.reset()
         self.commanded = False
         self.rounds = 0
         self.closest = np.inf
@@ -224,7 +287,7 @@ class SimFlight:
         holding = self.radio.link & ~self.radio.descending
         self.target[holding] = self.air.position[holding]
         self.speed.fill(.45)
-        self.yaw_goal[:] = np.arctan2(self.data.xmat[1:,3],self.data.xmat[1:,0])
+        self.yaw_goal[:] = self.air.yaw
 
     def fleet(self, count):
         self.count = count
@@ -246,7 +309,6 @@ class SimFlight:
         self.radio.monitor = True
 
     def begin_descent(self, i):
-        self.queued.pop(i, None)
         self.target[i, :2] = self.air.position[i, :2]
         self.target[i, 2] = -.08
         self.speed[i] = .45
@@ -255,6 +317,7 @@ class SimFlight:
         fw = self.radio
         for i, cause in fw.update(self.data.time, self.flying, self.air.charge, self.leader):
             self.begin_descent(i)
+            self.net.log(i,"auto-land",detail=cause)
             self.notice = f"Drone {i+1} auto-land / {cause}"
             print(f"{self.data.time:.2f}s {self.notice}")
         if fw.descending.any():
@@ -268,33 +331,28 @@ class SimFlight:
                         fw.ack[i] = "landed"
                         if fw.reason[i]:
                             print(f"{self.data.time:.2f}s drone {i+1} landed / {fw.reason[i]}")
-            if not self.flying.any() and not self.landing:
+            if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
                 raise Finished
 
     def control(self):
         self.safety()
         rotation = self.data.xmat[1:].reshape(5,3,3)
-        for index, (due, point, speed) in list(self.queued.items()):
-            if self.data.time >= due:
-                del self.queued[index]
-                if not self.flying[index] or not self.radio.receive(index,self.data.time,"go"):
-                    self.radio.ack[index] = "no ACK"
-                    continue
-                self.target[index] = point
-                self.speed[index] = speed
+        self.net.step()
+        if self.recorder and self.ticks%50==0:
+            self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
-        self.navigation(rotation)
+        self.navigation(rotation,gyro)
         request = (self.target-self.air.position)*1.65
         request *= np.minimum(1,self.speed/np.maximum(.001,np.linalg.norm(request,axis=1,keepdims=True)))
         acceleration = np.clip(4*(request-self.air.velocity),[-1.,-1.,-1.6],[1.,1.,1.6])
         acceleration[:,2] += 9.81
-        local = np.einsum("nji,nj->ni",rotation,acceleration)
-        local -= np.cross(self.air.attitude_bias,local)
-        yaw = np.arctan2(rotation[:,1,0],rotation[:,0,0]) + self.air.attitude_bias[:,2]
+        local = np.einsum("nji,nj->ni",self.air.rotation,acceleration)
+        yaw = self.air.yaw
         error = (yaw-self.yaw_goal+np.pi)%(2*np.pi)-np.pi
         torque = np.column_stack((-.004*local[:,1],.004*local[:,0],-.006*error))
         torque -= gyro*[.0034,.0036,.0018]
-        thrust = MASS*acceleration[:,2]/np.maximum(.8,rotation[:,2,2])
+        torque[:,2] += .0018*self.net.yaw_rate
+        thrust = MASS*acceleration[:,2]/np.maximum(.8,self.air.rotation[:,2,2])
         demand = np.column_stack((thrust,torque)) @ MIX.T
         self.power = self.air.motors(demand, self.data.ctrl)
         self.power[~self.flying] = 0
@@ -319,7 +377,7 @@ class SimFlight:
             self.ticks += 1
             if self.fall_until is not None and self.data.time >= self.fall_until:
                 self.fall_until = None
-                if not self.flying.any() and not self.landing:
+                if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
                     raise Finished
             if self.viewer and self.ticks%10==0:
                 self.viewer.sync()
@@ -335,33 +393,63 @@ class SimFlight:
         launching = selected & ~self.flying & ~self.damage.damaged
         if np.any(launching & ((self.air.charge <= RESERVE) | ~self.radio.link)):
             raise ValueError("Takeoff refused / battery reserve or link offline")
-        for i in np.flatnonzero(launching):
-            self.radio.reason[i] = ""
-            self.radio.receive(i,self.data.time,"takeoff")
         self.phase = "Takeoff" if launching.any() else "Transition"
-        self.target[launching,2] = self.launch_height
-        self.flying[launching] = True
-        self.settle()
+        for i in np.flatnonzero(launching):
+            self.net.submit(i,"takeoff")
+        if sync:
+            self.wait_network()
 
     def land(self, tello="All", sync=True):
         self.phase = "Landing"
         self.landing = tello == "All"
         selected = np.ones(5, bool) if self.landing else np.arange(5) == tello-1
-        # Each aircraft must receive the land command. A disconnected drone
-        # continues until its own watchdog fires or a retry reaches it.
-        deadline = self.data.time + self.radio.TIMEOUT + 6
-        while (self.flying & selected).any():
-            for i in np.flatnonzero(self.flying & selected & ~self.radio.descending):
-                if self.radio.receive(i,self.data.time,"land"):
-                    self.radio.descending[i] = True
-                    self.begin_descent(i)
-            if not sync:
-                return
+        for i in np.flatnonzero(selected):
+            self.net.cancel(i)
+            if self.flying[i] and not self.radio.descending[i]:
+                self.net.submit(i,"land")
+        if not sync:
+            return
+        deadline=self.data.time+30
+        while (self.flying & selected).any() or self.net.busy:
+            for i in np.flatnonzero(selected & self.flying & ~self.radio.descending):
+                if not self.net.active[i] and not self.net.queues[i]:
+                    self.net.submit(i,"land")
             self.sleep(.1)
-            if self.data.time > deadline:
+            if self.data.time>deadline:
                 raise RuntimeError("Landing incomplete")
         if self.landing:
             self.sleep(.3)
+
+    def rotate_cw(self,angle,tello="All",sync=True):
+        self.rotate(angle,-1,tello,sync)
+
+    def rotate_ccw(self,angle,tello="All",sync=True):
+        self.rotate(angle,1,tello,sync)
+
+    def rotate(self,angle,direction,tello,sync):
+        if not 1<=angle<=360:
+            raise ValueError("Expected 1–360 degrees")
+        for i in range(self.count):
+            if tello=="All" or tello==i+1:
+                self.net.submit(i,"rotate",direction*np.deg2rad(angle))
+        if sync:
+            self.wait_network()
+
+    def get_yaw(self,tello="All",sync=False):
+        if sync:
+            self.wait_network()
+        return {i+1:{"yaw":row["yaw"]} for i,row in enumerate(self.net.telemetry[:self.count])
+                if row and tello in ("All",i+1)}
+
+    def wait_network(self):
+        # The client only sees responses and deadline expiry. Firmware checks
+        # its own estimate of completion on the aircraft side.
+        self.waiting_since = self.data.time
+        try:
+            while self.net.busy:
+                self.sleep(.02)
+        finally:
+            self.waiting_since = None
 
     def hover_check(self):
         self.phase = "Hover check"
@@ -390,7 +478,8 @@ class SimFlight:
                   f"barometer SD {100*hover['baro'].std():.2f} cm")
 
     def cut_motors(self, i):
-        self.queued.pop(i,None)
+        self.net.cancel(i)
+        self.net.log(i,"motor cut")
         self.flying[i] = self.radio.descending[i] = False
         self.radio.reason[i] = "motor cut"
         self.data.ctrl.reshape(5,4)[i] = 0
@@ -412,12 +501,7 @@ class SimFlight:
         if not self.central:
             phases = ("Scatter","Converge","Align")[-self.entry_rounds:]
             self.phase = phases[self.rounds] if self.rounds < len(phases) else f"Cruise {self.rounds-len(phases)+1}"
-        point = np.array([x,y,z],dtype=float)/100
-        if not self.flying[tello-1] or self.radio.descending[tello-1]:
-            self.commanded = True
-            return
-        self.queued[tello-1] = (self.data.time+self.rng.uniform(.035,.11),
-                                point, speed/100)
+        self.net.submit(tello-1,"go",x,y,z,speed)
         self.commanded = True
 
     def settle(self):
@@ -440,17 +524,14 @@ class SimFlight:
                 error = (self.target - self.air.position)[active]
                 close = np.linalg.norm(error, axis=1).max() < .055
                 slow = np.linalg.norm(self.air.velocity[active], axis=1).max() < .105
-                stable = stable + 1 if close and slow and not self.queued else 0
-            for i in np.flatnonzero(active & self.radio.link):
-                if self.radio.ack[i] in ("takeoff","go"):
-                    self.radio.ack[i] += " ok"
+                stable = stable + 1 if close and slow else 0
         finally:
             self.waiting_since = None
 
     def wait_sync(self):
+        self.wait_network()
         if not self.commanded:
             return
-        self.settle()
         self.commanded = False
         self.rounds += 1
         if self.limit and self.rounds >= self.entry_rounds+self.limit:
@@ -471,11 +552,14 @@ class SimFlight:
     def level(self, pad, sync):
         self.wait_sync()
         self.sleep(3.5)
-        for i in np.flatnonzero(self.flying):
-            if self.radio.receive(i,self.data.time,"level"):
-                self.target[i,2] = self.air.position[self.leader-1,2]
-        self.speed.fill(.5)
-        self.settle()
+        leader=self.net.telemetry[self.leader-1]
+        if not leader or leader["mid"]!=12:
+            self.notice="Level skipped / no leader pad fix"
+            return
+        for i,row in enumerate(self.net.telemetry):
+            if row and row["mid"]==12 and i!=self.leader-1:
+                self.net.submit(i,"go",row["x"],row["y"],leader["z"],50)
+        self.wait_network()
 
     def run_individual(self, behaviour, **kwargs):
         behaviour(**kwargs)
@@ -485,6 +569,7 @@ class SimFlight:
 
     def pad_detection_off(self, **kwargs):
         self.pad = False
+        self.fix_time.fill(-np.inf)
 
     def set_pad_direction(self, direction, **kwargs):
         if direction != "downward":
@@ -527,6 +612,12 @@ def main():
     parser.add_argument("--position",choices=("perfect","realistic"))
     parser.add_argument("--down-hfov",type=float,dest="hfov")
     parser.add_argument("--camera-fps",type=int,choices=range(5,31),metavar="5..30")
+    parser.add_argument("--network",choices=PROFILES,default="normal")
+    parser.add_argument("--record",action="store_true",help="Log poses, command history and telemetry")
+    parser.add_argument("--trials",type=int,default=1,help="Headless consecutive seeds")
+    parser.add_argument("--replay",type=Path,help="Recording directory under sim-runs, or absolute path")
+    parser.add_argument("--compare",type=Path,help="Reference hover or movement CSV")
+    parser.add_argument("--compare-drone",type=int,choices=range(1,6),default=1)
     launcher.flight_options(parser)
     args = parser.parse_args()
     layout=settings.load(names)
@@ -545,11 +636,37 @@ def main():
     if args.manual and args.headless:
         parser.error("Manual controls require a window")
     first = "manual" if args.manual else "hover-check" if args.hover_check else args.formation
+    if args.trials<1 or (args.trials>1 and (not args.headless or args.replay)):
+        parser.error("Use --trials N with a headless flight and a positive count")
+    if args.compare:
+        if not args.compare.is_absolute():
+            args.compare=RESEARCH/args.compare
+        if not args.compare.is_file() or args.replay or not args.headless:
+            parser.error("--compare needs a headless flight and a valid CSV path")
     if args.headless:
-        run(flight,args,first or "diamond",None)
+        if args.replay:
+            research.replay(args.replay,SimFlight(None,args))
+            return
+        base=args.seed
+        batch=research.folder("batch") if args.trials>1 else None
+        if batch:
+            print("Batch",batch)
+        for trial in range(args.trials):
+            args.seed=base+trial
+            flight.random.seed(args.seed)
+            args.output_dir=None
+            if batch:
+                args.output_dir=batch/f"seed-{args.seed}"
+                args.output_dir.mkdir()
+            run(flight,args,first or "diamond",None)
+            if batch:
+                with (batch/"summary.jsonl").open("a",encoding="utf-8") as f:
+                    f.write(json.dumps(args.summary)+"\n")
         return
     from tello_window import Window
     window = Window(names,first or "idle",args.cycles,args.control)
+    window.record=args.record
+    window.network=args.network
     window.optics=args.optics
     window.position_mode,window.hfov=args.position,args.hfov
     if args.manual:
@@ -559,10 +676,25 @@ def main():
     elif args.close_up:
         window.run("focus")
     try:
+        if args.replay:
+            research.replay(args.replay,SimFlight(None,args),window)
+            return
         while True:
+            if window.pending=="replay":
+                original=window.sim
+                saved=(window.mat_index,window.vision_debug,window.safety_panel,window.status)
+                try:
+                    research.replay(window.latest,SimFlight(None,args),window)
+                finally:
+                    window.replaying=False
+                    window.pending=None
+                    window.mat_index,window.vision_debug,window.safety_panel,window.status=saved
+                    window.attach(original)
+                    window.active=False
             if window.pending:
                 window.selected = window.pending
                 window.pending = None
+                args.network=window.network
                 args.optics=window.optics
                 args.position,args.hfov=window.position_mode,window.hfov
                 args.cycles = window.cycles
@@ -629,6 +761,24 @@ def run(flight,args,name,window):
             args.paused = False
             window.paused = True
             window.sync()
+    if (window.record if window else args.record or args.trials>1 or args.compare):
+        directory=getattr(args,"output_dir",None) or research.folder("flight")
+        sim.recorder=research.Recorder(directory,sim,args,name,control,argv)
+        if window:
+            window.latest=directory
+    try:
+        execute_routine(flight,sim,name,control,argv,args,window,plan_for)
+    finally:
+        if sim.recorder:
+            recorder=sim.recorder
+            sim.recorder=None
+            recorder.close(sim)
+            args.summary=recorder.meta
+            if args.compare:
+                args.summary["comparison"]=research.compare(recorder.path,args.compare,args.compare_drone)
+
+
+def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
     flight.TELLO = sim
     flight.time = sim
     try:

@@ -101,8 +101,7 @@ After landing, the window stays open for another selection.
 
 Single-aircraft tests run the selected scripts' main functions with an
 in-process flight adapter, a simulated clock and no hardware prompts.
-Their CSVs go to `sim-runs/sim-*.csv` in this directory. Temperature and
-raw acceleration fields are blank. Other aircraft hold position if airborne or remain grounded.
+Their CSVs go to `sim-runs/sim-*.csv` in this directory. Temperature fields are blank. Acceleration comes from the simulated IMU. Other aircraft hold position if airborne or remain grounded.
 For batch runs use `./tello-sim movement_test --headless` or
 `./tello-sim hover_test --headless`.
 
@@ -214,6 +213,9 @@ seconds. The following keys work while the panel is open.
 | F5 | Disconnect or reconnect the selected simulated radio. |
 | F6 | Toggle the centralized leader monitor. It starts off. On leader loss reachable followers land and the leader relies on its local watchdog. |
 | F7 | Cut motor power immediately on the selected simulated drone. |
+| F8 | Cycle clean, normal and busy radio conditions. |
+| F9 | Toggle recording for subsequent routines. |
+| F10 | Replay the most recent recording after landing. |
 | L | Request a controlled landing for the fleet. |
 | R | Restore the X with fresh batteries, intact rotors and live links. |
 
@@ -222,10 +224,14 @@ press F5. The selected drone starts descending 10 simulated seconds after
 its last received command. The SDK keepalive checks every 2 seconds and
 skips drones commanded within 5 seconds or held during launch. A missing
 visual fix alone leaves the command timer unchanged. Changing the mat can
-still cause drift. Pad moves have a simulated 35–110 ms delivery delay.
-The status messages model local command receipt and completion.
+still cause drift. Each aircraft has its own command queue. A 12-second reply
+deadline lets the queue advance when a reply is lost. Late acknowledgments
+cannot complete a newer request. Keepalives bypass this queue but share the
+radio link. The panel shows separate ages for commands and telemetry.
 
 Each drone consumes power according to motor load, with ±4% capacity variation.
+An equivalent-cell battery model estimates immediate voltage sag under load
+and slower recovery. Voltage limits available motor thrust.
 Nominal hover reaches the 12% automatic landing reserve in about 7½ minutes.
 The reserve and watchdog timing are simulator assumptions. Other drones can
 continue after an individual low-battery landing. A finite routine also lands
@@ -248,10 +254,10 @@ matched dots and orange rings mark unused detections. Threshold shows the
 binary mask. Flow shows tracked pixel motion between frames.
 
 Changing the mat changes the camera input. In Realistic mode, Slate and Grid
-let you demonstrate drift without M12 markers. The controller keeps trying
-to reach the current waypoint without a position timeout. The status line
-shows time spent waiting. L lands, R resets, and a different routine can
-interrupt the wait. The low-battery landing remains active.
+let you demonstrate drift without M12 markers. New pad moves require a fix
+within 0.5 seconds. Otherwise the drone replies `error no M12`. A previous
+target can remain active after the client stops waiting. Loss of a visual
+fix alone does not trigger a landing. L requests landing and R resets.
 
 Hotkeys apply immediately. Save in Settings for the next launch. The CLI accepts
 `--position realistic`, `--position perfect` and `--down-hfov 70`.
@@ -280,9 +286,24 @@ estimated attitude. It projects dot centroids onto the ground, votes for
 translations against the reference map, then fits correspondences with RANSAC.
 M12 indicates a map fix. Flow indicates Lucas–Kanade motion updates and IMU
 indicates inertial prediction between usable observations. The filter also uses
-noisy range, barometer and gravity-compensated acceleration. The configured
-launch or placement pose initializes the estimate. Perfect uses simulator
-coordinates directly. The ghost and error display do not feed back into control.
+noisy range, barometer and gravity-compensated acceleration. In Realistic mode every aircraft begins
+with unknown map position and heading, including after manual placement.
+The estimate starts in a local frame. During ascent the tracker searches
+over rotations and translations and requires two consistent fits to
+the printed pattern. It transforms the active hover target with the pose.
+Ghosts stay hidden until acquisition. At low altitude a rectified image
+patch can refine a recent fix. Perfect mode reads the physical pose directly.
+
+The [Ryze manual](https://dl-cdn.ryzerobotics.com/downloads/Tello/20180212/Tello%20User%20Manual%20v1.0_EN_2.12.pdf#page=7)
+describes the underside camera and infrared module. The [SDK guide](https://dl.djicdn.com/downloads/RoboMaster%20TT/Tello_SDK_3.0_User_Guide_en.pdf#page=9)
+distinguishes ToF, relative height and barometer readings. The simulator casts
+a downward range ray at 20 Hz. It can hit another aircraft. Large deviations
+from the barometer are rejected for altitude correction. The camera projects
+nearby hulls, arms, guards and spinning rotor disks. The controller integrates
+gyro readings and uses gravity to correct tilt when nearly stationary.
+Relative moves follow estimated heading. SDK yaw increases clockwise.
+Manual yaw is approximate. Touchdown, rotor damage, battery reserve and
+link availability still use simulator state directly.
 
 This is a simulator implementation using the reconstructed mat. It is not
 calibrated against DJI firmware or real camera images. Run
@@ -301,3 +322,48 @@ Reported
 minimum separation samples 3D center distances at 100 Hz. A warning flags
 violations of the planner's slot-spacing threshold. This is a simulation
 diagnostic, not a certification of flight safety.
+
+## Record, replay and compare
+
+Run these examples in the extracted Linux directory. For Windows use
+`.\TelloSimulator.exe` in place of `./tello-sim`.
+
+    ./tello-sim column --position realistic --record
+    ./tello-sim --replay flight-REPLACE_WITH_RUN_ID
+    ./tello-sim column --headless --network busy --seed 42 --trials 5
+    ./tello-sim movement_test --headless --compare movement_test_20260930_153308.csv
+
+Press **F9** before the routine. REC marks an active recording. After landing,
+**F10** plays the last recorded segment. Space pauses, S changes speed and
+L stops playback. Supply a folder name under sim-runs or an absolute path
+to replay older flights. Playback uses 10 Hz pose snapshots with a matching
+drone catalog. It does not rerun physics, reissue commands or store video.
+
+| File | Contents |
+| --- | --- |
+| meta.json | Seed, control mode, optics, duration, minimum gap, rejections, timeouts and damage |
+| commands.csv | Simulated time, drone, request ID, dispatch, responses, losses, landing events and M12 acquisition |
+| positions.csv | True and estimated XYZ in metres, yaw in degrees, voltage and lock flags. Unknown map coordinates and errors are blank. |
+| drone-1.csv through drone-5.csv | Delivered telemetry in the hover and movement log format |
+| physical.csv | Companion physical CSV columns with simulated seconds, example addresses and synthetic payloads |
+| frames.jsonl | Replay snapshots including poses, ghost state, battery, controls and damage |
+
+**Trials** use consecutive seeds and fresh physics. Each batch contains
+individual recordings and summary.jsonl. Seeds affect the planner, wind,
+hardware, sensor noise and communication timing. Check rejected commands
+and timeouts before interpreting completion as success.
+
+**Comparison** accepts a hover or movement CSV relative to the companion
+checkout or an absolute path. Choose a slot with `--compare-drone 1`.
+The first physical sample aligns to the first acknowledged takeoff or to
+the recording start if unavailable. The nearest sample within 250 ms is
+used over the overlapping interval. comparison.csv pairs measurements and
+metrics.json reports mean absolute and root mean square errors. Relative
+yaw removes initial heading offsets. The movement log informed the scripted
+yaw rates, so this comparison is not independent validation.
+
+**Network profiles** simulate messages in-process without opening sockets.
+Base one-way delay is 35–55 ms for clean, 35–95 ms for normal and 60–240 ms
+for busy. Independent packet loss is 0%, 0.1% and 3.5% respectively.
+Shared backlog adds delay. Congestion bursts can delay, drop or reorder
+messages. The profile values are assumptions. F8 changes the profile live.

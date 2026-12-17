@@ -27,6 +27,10 @@ class Window:
         glfw.make_context_current(self.window)
         glfw.swap_interval(1)
         self.pilot = Pilot(self)
+        self.network="normal"
+        self.record=False
+        self.latest=None
+        self.replaying=False
         self.start_edit = False
         self.builtins = names
         self.settings_process = None
@@ -181,6 +185,26 @@ class Window:
     def key(self, window, key, scan, action, mods):
         if action != glfw.PRESS:
             return
+        if self.replaying and key not in (glfw.KEY_SPACE,glfw.KEY_L,glfw.KEY_S,glfw.KEY_G,glfw.KEY_F,glfw.KEY_HOME):
+            return
+        if key==glfw.KEY_F8:
+            from tello_link import PROFILES
+            profiles=list(PROFILES)
+            self.network=profiles[(profiles.index(self.network)+1)%len(profiles)]
+            self.sim.net.profile=self.network
+            self.sim.net.log(-1,"profile",detail=self.network)
+            self.safety_panel=True
+            return
+        if key==glfw.KEY_F9:
+            self.record=not self.record
+            self.safety_panel=True
+            return
+        if key==glfw.KEY_F10:
+            if self.latest and not self.active:
+                self.pending="replay"
+            else:
+                self.status="Record and land first"
+            return
         if key == glfw.KEY_F4:
             self.safety_panel = not self.safety_panel
             return
@@ -211,6 +235,8 @@ class Window:
                       glfw.KEY_F2:"settings",glfw.KEY_PAGE_DOWN:"page",glfw.KEY_B:"mat",glfw.KEY_U:"underside",glfw.KEY_F:"focus",glfw.KEY_HOME:"camera",glfw.KEY_S:"speed"}.get(key))
 
     def run(self, command):
+        if self.replaying and command not in ("pause","land","speed","ghosts","focus","camera"):
+            return
         if self.settings_process:
             return
         if command=="safety":
@@ -383,6 +409,8 @@ class Window:
             elapsed=sim.data.time-sim.waiting_since
             if elapsed>=5:
                 status+=f"   /   Waiting for target {elapsed:.0f}s"
+        if sim.recorder:
+            status+="   /   REC"
         if self.active and sim.notice:
             status += "   /   " + sim.notice
         if sim.damage.damaged.any():
@@ -400,7 +428,8 @@ class Window:
         if self.safety_panel:
             area=mj.MjrRect(self.sidebar+10,85 if self.manual else 10,width-self.sidebar-20,174)
             mj.mjr_overlay(mj.mjtFont.mjFONT_NORMAL,mj.mjtGridPos.mjGRID_BOTTOMLEFT,
-                           area,sim.radio.report(sim,self.debug_index),"",self.context)
+                           area,sim.radio.report(sim,self.debug_index)+
+                           f"\nF8 {self.network}    F9 record next {'on' if self.record else 'off'}    F10 replay    Drops {sim.net.dropped}   Timeouts {sim.net.timeouts}","",self.context)
         glfw.swap_buffers(self.window)
 
     def sync(self):

@@ -28,7 +28,10 @@ class FlightPresets(unittest.TestCase):
         sim.single = True
         sim.takeoff()
         start = sim.data.time
-        sim.queued[0] = (start + 19, sim.target[0] + [0.35, 0, 0], 0.45)
+        # Exercise the uninterrupted physical settle path, independently of
+        # the SDK's 12 s response deadline.
+        sim.speed[0] = .1
+        sim.target[0,0] += 2.2
         sim.settle()
         self.assertGreater(sim.data.time - start, 18)
         self.assertLess(np.linalg.norm(sim.xyz[0] - sim.target[0]), 0.055)

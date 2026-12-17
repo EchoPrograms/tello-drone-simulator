@@ -69,6 +69,64 @@ def artwork(png):
     return texture, ref
 
 
+# Body-frame silhouettes, in metres. The spinning disks transmit some light.
+_HULL = np.array(
+    [
+        (x, y, z)
+        for x in (-0.036, 0.036)
+        for y in (-0.018, 0.018)
+        for z in (-0.012, 0.018)
+    ]
+)
+_HUBS = np.array([(x, y, 0.015) for x in (-0.044, 0.044) for y in (-0.041, 0.041)])
+_ANGLE = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+_DISK = 0.0381 * np.column_stack(
+    (np.cos(_ANGLE), np.sin(_ANGLE), np.zeros_like(_ANGLE))
+)
+
+
+def occlude(frame, observer, positions, rotations, K, shades):
+    """Project other aircraft into a shutter sample, farthest first."""
+    camera = rotations * [1, -1, -1]
+    view = K @ camera[observer].T
+    bodies = camera @ AXES.T
+    centers = positions - bodies @ MOUNT
+    rays = (centers - positions[observer]) @ view.T
+    for other in np.argsort(-rays[:, 2]):
+        x, y, z = rays[other]
+        if (
+            other == observer
+            or z < 0.025
+            or not (-35 < x < 320 * z + 35 and -35 < y < 240 * z + 35)
+        ):
+            continue
+
+        def pixels(vertices):
+            p = vertices @ bodies[other].T @ view.T + rays[other]
+            return np.int32(np.rint(p[:, :2] / np.maximum(0.01, p[:, 2:])))
+
+        center = tuple(pixels(np.zeros((1, 3)))[0])
+        width = max(1, round(0.005 * K[0, 0] / z))
+        for hub, point in zip(_HUBS, pixels(_HUBS)):
+            cv.line(frame, center, tuple(point), 32, width)
+            cv.circle(frame, tuple(point), width, 38, -1)
+        cv.fillConvexPoly(frame, cv.convexHull(pixels(_HULL)), int(shades[other]))
+        mask = np.zeros(frame.shape, np.uint8)
+        for hub in _HUBS:
+            rim = pixels(_DISK + hub)
+            cv.fillConvexPoly(mask, cv.convexHull(rim), 1)
+            outer = _DISK[:, :2] @ hub[:2] > 0
+            for k in np.flatnonzero(outer):
+                cv.line(
+                    frame,
+                    tuple(rim[k]),
+                    tuple(rim[(k + 1) % len(rim)]),
+                    25,
+                    max(1, width // 2),
+                )
+        frame[mask > 0] = frame[mask > 0] * 0.73 + 7
+
+
 class Camera:
     """Only the image generator receives camera extrinsics from the world."""
 
@@ -103,7 +161,7 @@ class Camera:
     def record(self, now, positions, rotations):
         self.history.appendleft((now, positions, rotations.reshape(-1, 3, 3)))
 
-    def capture(self, i, mat, others):
+    def capture(self, i, mat, shades):
         now, positions, rotations = self.history[0]
         position = positions[i]
         view = self.K @ (rotations[i] * [1, -1, -1]).T
@@ -133,9 +191,12 @@ class Camera:
             H = projection(self.history[j])
             if j + 1 < len(self.history):
                 H += (offset - j) * (projection(self.history[j + 1]) - H)
-            image += cv.warpPerspective(
+            sample = cv.warpPerspective(
                 self.lit[mat], H @ self.to_plane, SIZE, borderValue=30
             )
+            _, p, r = self.history[j]
+            occlude(sample, i, p, r, self.K, shades)
+            image += sample
         image /= steps
         # A broad reflection from the virtual ceiling light moves across the
         # sensor as the viewing direction changes. The source is mirrored in
@@ -151,16 +212,6 @@ class Camera:
                     image += np.outer(sy, sx) * (
                         self.room.overhead * self.options["glare"] * 1.35
                     )
-        for delta in others - position:
-            u, v, z = view @ delta
-            if z > 0.03:
-                cv.circle(
-                    image,
-                    (round(u / z), round(v / z)),
-                    round(0.067 * self.K[0, 0] / z),
-                    28,
-                    -1,
-                )
         image = cv.GaussianBlur(image, (5, 5), 0.85)
         # Meter each aircraft independently, with approximately 350 ms adaptation.
         if self.options["auto_exposure"]:
@@ -191,6 +242,71 @@ class Tracker:
         self.seen = 0
         self.fixes = 0
         self.last_fix = None
+        self.candidate = None
+        self.heading_delta = None
+
+    def acquire(self, offsets):
+        """Unknown yaw and position. Vote over SE(2), then fit actual dot pairs."""
+        if len(offsets) < 10:
+            return None
+        obs = offsets[:70]
+        candidates = []
+        # Dot identities are unknown. For each heading, histogram all
+        # possible map translations. Refine the best bins at sub-bin precision.
+        for angle in np.deg2rad(np.arange(-180, 180, 5)):
+            c, s = math.cos(angle), math.sin(angle)
+            rotated = obs @ np.float32([[c, s], [-s, c]])
+            delta = self.ref[None, :, :] - rotated[:, None, :]
+            ij = np.rint(delta * 20).astype(np.int32) + 64
+            codes = (ij[:, :, 0] * 128 + ij[:, :, 1]).ravel()
+            votes = np.bincount(codes[(codes >= 0) & (codes < 16384)])
+            if votes.size:
+                best = int(votes.argmax())
+                candidates.append((int(votes[best]), angle, best))
+        matcher = cv.BFMatcher(cv.NORM_L2, crossCheck=True)
+        for votes, angle, code in sorted(candidates, reverse=True)[:8]:
+            if votes < 6:
+                break
+            c, s = math.cos(angle), math.sin(angle)
+            guess = (
+                obs @ np.float32([[c, s], [-s, c]])
+                + (np.array(divmod(code, 128)) - 64) / 20
+            )
+            pairs = [
+                p
+                for p in matcher.match(np.float32(guess), self.ref)
+                if p.distance < 0.054
+            ]
+            if len(pairs) < 9:
+                continue
+            src = obs[[p.queryIdx for p in pairs]]
+            dst = self.ref[[p.trainIdx for p in pairs]]
+            fit, mask = cv.estimateAffinePartial2D(
+                src, dst, method=cv.RANSAC, ransacReprojThreshold=0.012
+            )
+            if (
+                fit is None
+                or not 0.92 < math.hypot(*fit[0, :2]) < 1.08
+                or int(mask.sum()) < max(9, 0.57 * len(obs))
+                or abs(fit[:, 2]).max() > 1.55
+            ):
+                continue
+            yaw = math.atan2(fit[1, 0], fit[0, 0])
+            xy = fit[:, 2]
+            prev = self.candidate
+            self.candidate = (xy, yaw, self.seen)
+            if (
+                prev is None
+                or self.seen - prev[2] > 3
+                or np.linalg.norm(prev[0] - xy) > 0.16
+                or math.cos(yaw - prev[1]) < 0.997
+            ):
+                return None
+            self.heading_delta = yaw
+            self.accepted = {p.queryIdx for p, ok in zip(pairs, mask.ravel()) if ok}
+            self.matches = int(mask.sum())
+            return xy
+        return None
 
     def localize(self, offsets):
         # Every detected dot votes for possible aircraft translations. No seed pose.
@@ -228,7 +344,46 @@ class Tracker:
         self.matches = count
         return fit[:, 2]
 
-    def observe(self, image, height, attitude, enabled, dt, velocity=None):
+    def refine_patch(self, image, transform, estimate, texture):
+        # At low altitude fewer than seven complete dots may fit. Rectify a
+        # small square of actual pixels and search near the last tracked pose.
+        ppm = len(texture) / 3
+        radius, search = 31, 36
+        center = np.array([radius, radius])
+        scale = np.array([ppm, -ppm])
+        H = np.diag([*scale, 1.0]) @ transform
+        H[:2] += center[:, None] * H[2]
+        patch = cv.warpPerspective(image, H, (2 * radius + 1,) * 2)
+        if np.std(patch) < 23:
+            return None
+        origin = np.rint(estimate[:2] * scale + (len(texture) - 1) / 2).astype(int)
+        x, y = origin
+        a = radius + search
+        if min(x, y) < a or max(x, y) + a >= len(texture):
+            return None
+        region = texture[y - a : y + a + 1, x - a : x + a + 1]
+        scores = cv.matchTemplate(region, patch, cv.TM_CCOEFF_NORMED)
+        _, peak, _, point = cv.minMaxLoc(scores)
+        if peak < 0.62:
+            return None
+        px, py = point
+        scores[max(0, py - 8) : py + 9, max(0, px - 8) : px + 9] = 0
+        if scores.max() > peak - 0.08:
+            return None
+        return (origin + point - search - (len(texture) - 1) / 2) / scale
+
+    def observe(
+        self,
+        image,
+        height,
+        attitude,
+        enabled,
+        dt,
+        velocity=None,
+        prior=None,
+        texture=None,
+        acquiring=False,
+    ):
         self.frame = image
         self.matches = 0
         self.accepted = set()
@@ -253,12 +408,19 @@ class Tracker:
             # At 30 cm, a single frame of motion can exceed the LK search window.
             # Predict feature displacement from the IMU and the two ground planes.
             seed = None
-            if velocity is not None and height > .19:
+            if velocity is not None and height > 0.19:
                 expected = project(features, plane) - velocity[:2] * dt
-                seed = np.float32(project(expected, np.linalg.inv(transform))).reshape(-1,1,2)
+                seed = np.float32(project(expected, np.linalg.inv(transform))).reshape(
+                    -1, 1, 2
+                )
             tracked, ok, error = cv.calcOpticalFlowPyrLK(
-                old, image, features, seed, winSize=(15, 15), maxLevel=2,
-                flags=cv.OPTFLOW_USE_INITIAL_FLOW if seed is not None else 0
+                old,
+                image,
+                features,
+                seed,
+                winSize=(15, 15),
+                maxLevel=2,
+                flags=cv.OPTFLOW_USE_INITIAL_FLOW if seed is not None else 0,
             )
             mask = (ok.ravel() > 0) & (error.ravel() < 18)
             if mask.sum() >= 5:
@@ -268,7 +430,7 @@ class Tracker:
                 )
                 flow = np.median(delta, axis=0) / dt
                 if np.linalg.norm(flow) > 2 or (
-                    velocity is not None and np.linalg.norm(flow-velocity[:2]) > .35
+                    velocity is not None and np.linalg.norm(flow - velocity[:2]) > 0.35
                 ):
                     flow = None
         features = cv.goodFeaturesToTrack(image, 42, 0.06, 9)
@@ -283,9 +445,31 @@ class Tracker:
         if enabled and height + mount[2] > FLOOR and len(self.pixels) >= 7:
             depths = self.pixels @ rays[2, :2] + rays[2, 2]
             if np.all(depths < -1e-4):
-                fix = self.localize(project(self.pixels, transform))
+                offsets = project(self.pixels, transform)
+                if acquiring:
+                    if 0.4 < height and attitude[2, 2] > 0.85:
+                        fix = self.acquire(offsets)
+                else:
+                    fix = self.localize(offsets)
+        if (
+            fix is None
+            and enabled
+            and prior is not None
+            and texture is not None
+            and 0.23 < height < 0.55
+            and attitude[2, 2] > 0.9
+        ):
+            fix = self.refine_patch(image, transform, prior, texture)
         if fix is not None:
             self.fixes += 1
             self.last_fix = fix
-        self.state = "M12" if fix is not None else "Flow" if flow is not None else "IMU"
+        self.state = (
+            "M12"
+            if fix is not None
+            else "Searching"
+            if acquiring
+            else "Flow"
+            if flow is not None
+            else "IMU"
+        )
         return fix, flow
