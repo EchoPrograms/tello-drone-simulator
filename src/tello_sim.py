@@ -120,6 +120,7 @@ class SimFlight:
         self.shades = [shades[c.removesuffix("-NEW")] for c in COLORS]
         self.model = scene(getattr(args, "starts", PARK_X_CM))
         self.radio = Firmware()
+        self.queue_fleet_takeoff = False
         self.leader = None
         self.notice = ""
         self.fall_until = None
@@ -396,12 +397,16 @@ class SimFlight:
         self.phase = "Takeoff" if launching.any() else "Transition"
         for i in np.flatnonzero(launching):
             self.net.submit(i,"takeoff")
-        if sync:
+        # Formation startup starts keepalives between queueing takeoff and
+        # wait_sync. Bench, hover and staggered commands remain blocking.
+        if sync and not (self.queue_fleet_takeoff and tello=="All"):
             self.wait_network()
 
     def land(self, tello="All", sync=True):
         self.phase = "Landing"
         self.landing = tello == "All"
+        if self.landing:
+            self.stop_keepalive()
         selected = np.ones(5, bool) if self.landing else np.arange(5) == tello-1
         for i in np.flatnonzero(selected):
             self.net.cancel(i)

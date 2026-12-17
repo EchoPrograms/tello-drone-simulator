@@ -191,6 +191,13 @@ def run_main(flight, sim, argv, control, cycles, finished):
         sim.limit = 0
 
     class Pattern(flight.FormationPattern):
+        def startup(self,*args,**kwargs):
+            sim.queue_fleet_takeoff = hasattr(flight,"LAUNCH_SPOTS")
+            try:
+                return super().startup(*args,**kwargs)
+            finally:
+                sim.queue_fleet_takeoff = False
+
         def reset(self):
             sim.leader = flight.GlobalManager.get_leader_id()
             sim.phase = "Calibration"

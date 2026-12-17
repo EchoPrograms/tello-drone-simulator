@@ -21,6 +21,26 @@ def craft():
 
 
 class Integration(unittest.TestCase):
+    def test_lost_takeoff_reply_does_not_block_keepalives(self):
+        sim, _ = craft()
+        sim.stop_keepalive()
+        sim.queue_fleet_takeoff = True
+        sim.takeoff()
+        self.assertEqual(sim.data.time, 0)
+        sim.start_keepalive()
+        send = sim.net.send
+        def lose_one_reply(i, kind, data):
+            if i == 1 and kind == "reply":
+                sim.net.drop(i, kind, data)
+            else:
+                send(i, kind, data)
+        sim.net.send = lose_one_reply
+        sim.wait_sync()
+        self.assertEqual(sim.net.timeouts, 1)
+        self.assertTrue(sim.flying.all())
+        self.assertFalse(sim.radio.descending.any())
+        self.assertGreater(sim.radio.last[1], 5)
+
     def test_fifo_and_body_forward(self):
         sim, _ = craft()
         sim.single = True
