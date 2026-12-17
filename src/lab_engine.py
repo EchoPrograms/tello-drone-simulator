@@ -1,0 +1,241 @@
+"""Flight thread. UI receives detached snapshots and submits requests at sync points."""
+
+import queue, threading, time, traceback
+from collections import deque
+from types import SimpleNamespace
+import numpy as np
+from tello_manual import Pilot
+from lab_study import sample
+
+
+class Manual(Pilot):
+    def fly(self):
+        while True:
+            self.sim.sleep(0.02)
+            self.index = self.window.index
+            if self.sim.flying[self.index]:
+                self.sim.net.send(self.index, "sticks", tuple(self.window.sticks))
+
+
+def snapshot(s):
+    def tracker(t):
+        return SimpleNamespace(
+            **{
+                k: getattr(t, k, [])
+                for k in ("frame", "state", "matches", "tracks", "pixels", "accepted")
+            }
+        )
+
+    return SimpleNamespace(
+        model=s.model,
+        mat=s.mat,
+        t=s.data.time,
+        phase=s.phase,
+        colors=s.colors,
+        pos=s.xyz.copy(),
+        q=s.data.qpos.copy(),
+        ctrl=s.data.ctrl.copy(),
+        est=s.air.position.copy(),
+        rot=s.air.rotation.copy(),
+        mapped=s.mapped.copy(),
+        flying=s.flying.copy(),
+        battery=s.air.charge.copy(),
+        damage=s.damage.damaged.copy(),
+        target=s.target.copy(),
+        cov=s.hw.filters.P[:, :2, :2].copy(),
+        tof=s.air.range_cm.copy(),
+        wake=s.air.wake.copy(),
+        rssi=s.net.rssi.copy(),
+        v=s.rates[:, :3].copy(),
+        acc=s.data.qacc.reshape(5, 6)[:, :3].copy(),
+        metrics=sample(s),
+        track=[tracker(t) for t in s.trackers],
+        events=list(s.net.history)[-80:],
+        lost=s.net.lost.copy(),
+        links=s.radio.link.copy(),
+        reason=s.radio.reason.copy(),
+        cam=s.hfov,
+        stage=s.position_mode,
+        guard=s.hw.guard.copy(),
+        bent=s.hw.bent.copy(),
+        drops=s.hw.drops.copy(),
+    )
+
+
+class Engine(threading.Thread):
+    def __init__(self, flight, args, names, run):
+        super().__init__(daemon=True)
+        self.flight = flight
+        self.args = args
+        self.builtins = names
+        self.execute = run
+        self.actions = queue.Queue()
+        self.index = 0
+        self.sticks = np.zeros(4)
+        self.pending = "idle"
+        self.paused = self.stop = self.active = self.manual = False
+        self.reset_requested = True
+        self.start_edit = False
+        self.running_item = None
+        self.pilot = Manual(self)
+        self.speed = 1.0
+        self.record = args.record
+        self.latest = None
+        self.vision_debug = True
+        self.frame = None
+        self.quit = False
+        self.messages = deque(maxlen=120)
+        self.status = "Ready"
+        self.load = 0.0
+        self.hook = None
+
+    def attach(self, s):
+        self.sim = s
+        self.stop = False
+        self.reset_requested = False
+        self.pilot.sim = s
+        self.deadline = time.monotonic()
+        self.publish()
+
+    def publish(self):
+        self.frame = snapshot(self.sim)
+        if self.hook:
+            self.hook(self.frame)
+
+    def post(self, action, *args):
+        self.actions.put((action, args))
+
+    def poll(self):
+        while not self.actions.empty():
+            name, a = self.actions.get()
+            if name == "quit":
+                self.quit = True
+                self.stop = True
+                self.paused = False
+                self.pending = None
+            elif name == "launch":
+                self.pending, self.next_item = a
+                self.stop = True
+                self.paused = False
+            elif name == "reset":
+                (
+                    self.args.config,
+                    self.args.optics,
+                    self.args.position,
+                    self.args.network,
+                ) = a
+                self.pending = "idle"
+                self.next_item = None
+                self.stop = True
+                self.paused = False
+                self.reset_requested = True
+            elif name == "pause":
+                self.paused = not self.paused
+            elif name == "land":
+                self.pending = None
+                self.paused = False
+                self.stop = True
+            elif name == "toggle" and self.manual:
+                self.pilot.index = self.index
+                self.pilot.toggle_flight()
+            elif name == "place" and (not self.active or self.paused):
+                i, xy, yaw = a
+                self.pilot.index = i
+                self.pilot.place(xy, yaw)
+                self.status = self.pilot.notice
+                self.publish()
+            elif name == "video":
+                self.sim.net.video += a[0]
+            elif name == "link":
+                i = a[0]
+                self.sim.radio.link[i] = not self.sim.radio.link[i]
+                self.publish()
+            elif name == "cut" and self.sim.flying[self.index]:
+                self.sim.cut_motors(self.index)
+            elif name == "monitor":
+                self.sim.radio.monitor = not self.sim.radio.monitor
+            elif name == "network":
+                self.sim.net.profile = a[0]
+            elif name == "airflow":
+                self.sim.air.airflow = a[0]
+                self.sim.config["airflow"] = a[0]
+            elif name == "position":
+                s = self.sim
+                s.configure_position(
+                    "realistic" if s.position_mode == "perfect" else "perfect", s.hfov
+                )
+                self.publish()
+            elif name == "mat":
+                s = self.sim
+                s.mat = a[0]
+                self.publish()
+            elif name == "sdk":
+                from lab_interfaces import command
+
+                command(self.sim, *a)
+                if not self.active and self.sim.net.busy:
+                    self.pending = "idle"
+                    self.next_item = None
+            elif name == "save":
+                from lab_snapshot import save_state
+
+                save_state(self.sim, a[0])
+                self.messages.append("Flight snapshot saved")
+            elif name == "restore" and not self.active:
+                from lab_snapshot import restore
+
+                restore(self.sim, a[0])
+                self.publish()
+                if self.sim.flying.any() or self.sim.net.busy:
+                    self.pending = "idle"
+                    self.next_item = None
+
+    def sync(self):
+        now = time.monotonic()
+        self.load = 0.95 * self.load + 0.05 * max(0, now - self.deadline) / 0.02
+        self.poll()
+        self.publish()
+        if self.quit:
+            raise SystemExit
+        while self.paused and not self.stop:
+            time.sleep(0.02)
+            self.poll()
+            self.deadline = time.monotonic()
+        self.deadline = max(time.monotonic() - 0.05, self.deadline + 0.02 / self.speed)
+        time.sleep(max(0, self.deadline - time.monotonic()))
+
+    def run(self):
+        self.next_item = None
+        while not self.quit:
+            try:
+                self.poll()
+                if not self.pending:
+                    time.sleep(0.015)
+                    continue
+                name = self.pending
+                self.pending = None
+                self.running_item = self.next_item
+                self.active = True
+                self.manual = name == "manual"
+                try:
+                    self.execute(self.flight, self.args, name, self)
+                finally:
+                    self.active = False
+                    self.manual = False
+                    if hasattr(self, "sim"):
+                        self.publish()
+            except SystemExit:
+                if self.quit:
+                    return
+                self.status = "Routine exited"
+            except Exception:
+                self.status = traceback.format_exc().splitlines()[-1]
+                self.messages.append(traceback.format_exc())
+                if hasattr(self, "sim") and self.sim.flying.any() and not self.pending:
+                    self.stop = False
+                    self.paused = False
+                    try:
+                        self.sim.land()
+                        self.publish()
+                    except Exception:
+                        self.messages.append(traceback.format_exc())

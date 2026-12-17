@@ -5,6 +5,14 @@ use WSL2 with a Linux checkout or cross-compile from Linux. Run commands
 at the repository root. Builds download CPython and the pinned binary
 packages in requirements.txt using uv. No drone repository is needed to build.
 
+## Lab runtime
+
+Build both runtimes from scratch when upgrading from v1.1.0. The new desktop
+requires PySide6 Essentials and the export tools require rosbags. Linux
+targets glibc 2.34 or newer. Install Qt platform dependencies for X11
+or Wayland. Ubuntu X11 users may need libxcb-cursor0 and libxkbcommon-x11-0.
+Use --reuse-runtime only when the runtime already contains the pinned packages.
+
 ## Linux
 
 Install Bash, uv, librsvg (rsvg-convert), GNU tar, gzip and coreutils.

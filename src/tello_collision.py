@@ -23,6 +23,13 @@ class RotorDamage:
         self.force = np.zeros(6)
         self.dt = model.opt.timestep
 
+    def enable_guards(self,model):
+        self.rails=np.full(model.ngeom,-1)
+        self.guard_load=np.zeros((5,4))
+        for i in range(5):
+            for r in range(4):
+                for k in range(5):self.rails[model.geom(f"rail{i+1}_{r}_{k}").id]=4*i+r
+
     def contacts(self, model, data):
         # Read solver impulses every 2 ms. Sum the manifold, not just its first point.
         self.impulse *= 0.88
@@ -30,7 +37,15 @@ class RotorDamage:
         touched = set()
         for k, c in enumerate(data.contact):
             a, b = c.geom
-            if (
+            if hasattr(self,"rails") and c.efc_address>=0:
+                for g in (a,b):
+                    j=int(self.rails[g])
+                    if j<0:continue
+                    mj.mj_contactForce(model,data,k,self.force)
+                    # Permanent crush fraction from normal impulse over the yield threshold.
+                    self.guard_load.flat[j]=min(1,self.guard_load.flat[j]+max(0,self.force[0]-.2)*self.dt*32)
+                if self.rotor[a]<0 and self.rotor[b]<0:continue
+            elif (
                 not model.geom_bodyid[a]
                 or not model.geom_bodyid[b]
                 or c.efc_address < 0

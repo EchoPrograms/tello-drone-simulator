@@ -1,0 +1,1541 @@
+"""Tello Lab desktop. The Qt thread owns the renderer and receives immutable frames."""
+
+import json, sys, time, traceback, copy
+from collections import deque
+from pathlib import Path
+import cv2 as cv
+import numpy as np
+import glfw
+from PySide6 import QtCore as Q, QtWidgets as W, QtGui as G
+from lab_dialogs import (
+    button,
+    combo,
+    dialog,
+    row,
+    pick,
+    error,
+    editor,
+    settings,
+    script,
+)
+import lab_config as config
+import lab_study as study
+import lab_interfaces as interfaces
+import lab_view as view
+from tello_debug import render_frame
+from lab_engine import Engine
+from lab_playback import Playback
+from tello_paths import RUNS, ROOT, repository
+import tello_settings as layout
+from tello_launch import preset, MODES
+
+from lab_style import theme, mono, Readings, SPACE
+
+
+def title(text):
+    w = W.QLabel(text)
+    w.setObjectName("heading")
+    return w
+
+
+def column(*widgets):
+    box = W.QWidget()
+    line = W.QVBoxLayout(box)
+    line.setContentsMargins(SPACE, SPACE, SPACE, SPACE)
+    line.setSpacing(SPACE)
+    for w in widgets:
+        line.addWidget(w)
+    return box
+
+
+def logbox():
+    w = W.QPlainTextEdit()
+    w.setFont(mono())
+    w.setLineWrapMode(W.QPlainTextEdit.NoWrap)
+    w.setReadOnly(True)
+    w.setMaximumBlockCount(400)
+    return w
+
+
+class Image(W.QLabel):
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setAlignment(Q.Qt.AlignCenter)
+        self.setMinimumSize(90, 60)
+        self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
+        self.setStyleSheet("background:#09121b;color:#bfd7e4")
+
+    def show_rgb(self, img):
+        img = np.ascontiguousarray(img)
+        h, w = img.shape[:2]
+        self.shape = (w, h)
+        pm = G.QPixmap.fromImage(
+            G.QImage(img.data, w, h, 3 * w, G.QImage.Format_RGB888)
+        )
+        self.setPixmap(
+            pm.scaled(
+                self.size(),
+                Q.Qt.IgnoreAspectRatio
+                if getattr(self, "plot", False)
+                else Q.Qt.KeepAspectRatio,
+                Q.Qt.SmoothTransformation,
+            )
+        )
+
+    def xy(self, e):
+        w, h = self.shape
+        k = min(self.width() / w, self.height() / h)
+        return np.array(
+            [
+                (e.position().x() - self.width() / 2) / k + w / 2,
+                (e.position().y() - self.height() / 2) / k + h / 2,
+            ]
+        )
+
+
+class Console:
+    def __init__(self, out, lines):
+        self.out = out
+        self.lines = lines
+
+    def write(self, s):
+        if s.strip():
+            self.lines.append(s.strip())
+        return self.out.write(s)
+
+    def flush(self):
+        self.out.flush()
+
+    def __getattr__(self, k):
+        return getattr(self.out, k)
+
+
+class Lab(W.QMainWindow):
+    def __init__(self, flight, args, names, run):
+        super().__init__()
+        self.setWindowTitle("Tello Lab    /    Offline simulator")
+        self.resize(1430, 940)
+        self.c = args.config
+        self.names = names
+        self.args = args
+        self.engine = e = Engine(flight, args, names, run)
+        self.hist = deque(maxlen=150)
+        self.renderer = None
+        self.f = None
+        self.project = None
+        self.focus = None
+        self.top = False
+        self.drag = None
+        self.keys = set()
+        self.views = []
+        self.review = None
+        self.other = None
+        self.rate = 0
+        self.step = 0
+        self.last = time.monotonic()
+        self.web = None
+        self.sdk = False
+        self.child = None
+        self.auto = False
+        self.regression = []
+        self.tip = 0
+        self.actions = {}
+        self.flags = {}
+        self.fronts = [None] * 5
+        self.ui_path = RUNS / "workspace.json"
+        self.prefs = (
+            json.loads(self.ui_path.read_text()) if self.ui_path.exists() else {}
+        )
+        self.scripts = layout.load(names)
+        self.src = study.revision()
+        theme(self.prefs.get("light", False))
+        self.status = title("Initializing")
+        self.status.setMinimumWidth(83)
+        self.stats = W.QLabel("Preparing simulation")
+        self.stats.setFont(mono())
+        self.stats.setAlignment(Q.Qt.AlignRight | Q.Qt.AlignVCenter)
+        self.stats.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
+        self.speed = combo(["0.25", "0.5", "1", "2", "4"], 1)
+        self.speed.currentTextChanged.connect(lambda v: setattr(e, "speed", float(v)))
+        self.record = W.QCheckBox("Record flights")
+        self.record.setToolTip("Applies when the next routine starts")
+        self.record.setChecked(e.record)
+        self.record.toggled.connect(lambda v: setattr(e, "record", v))
+        self.runbtn = button("Run", self.launch)
+        self.runbtn.setObjectName("run")
+        self.stopbtn = button("Land", lambda: e.post("land"))
+        self.stopbtn.setObjectName("land")
+        self.pause = button("Pause", self.toggle)
+        self.routines = W.QListWidget()
+        self.routines.addItems([item["label"] for item in self.scripts["scripts"]])
+        self.routines.itemDoubleClicked.connect(self.launch)
+        self.mode = combo(MODES, args.control)
+        self.size = combo(range(2, 6), 5)
+        self.cycles = W.QSpinBox()
+        self.cycles.setRange(0, 999)
+        self.cycles.setValue(args.cycles)
+        self.cycles.setSpecialValueText("Loop")
+        self.mat = combo(["Original", "Slate", "Grid"])
+        self.mat.currentTextChanged.connect(lambda x: e.post("mat", x))
+        self.wind = combo(["indoor", "draft", "fan", "ac", "window"], self.c["airflow"])
+        self.wind.currentTextChanged.connect(lambda x: e.post("airflow", x))
+        self.net = combo(["clean", "normal", "busy"], args.network)
+        self.net.currentTextChanged.connect(lambda x: e.post("network", x))
+        self.left = column(
+            title("Routines"),
+            self.routines,
+            row(button("+ Script", self.add_script), button("Remove", self.remove)),
+            self.mode,
+            row("Fleet", self.size, "Cycles", self.cycles),
+            title("Environment"),
+            row("Mat", self.mat),
+            row("Airflow", self.wind),
+            row("Radio", self.net),
+            button("Room editor", lambda: self.apply(editor(self.c))),
+            button("Lab settings", lambda: self.apply(settings(self.c))),
+        )
+        self.left.setMinimumWidth(188)
+        self.left.setMaximumWidth(255)
+        self.viewport = Image("Loading laboratory")
+        self.viewport.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Expanding)
+        self.mode3 = combo(
+            ["Orbit", "Top down", "Follow", "First person", "Placement", "Compare"]
+        )
+        self.mode3.currentTextChanged.connect(self.view_changed)
+        self.viewport.mousePressEvent = self.press
+        self.viewport.mouseMoveEvent = self.move
+        self.viewport.mouseDoubleClickEvent = self.follow
+        self.viewport.wheelEvent = self.zoom
+        self.lift = button("Takeoff / land", lambda: e.post("toggle"))
+        self.lift.setToolTip(
+            "Enter manual mode and press T to take off or land the selected drone"
+        )
+        self.manual_button = button("Manual", self.manual)
+        self.manual_button.setCheckable(True)
+        self.recall_button = button("Recall", self.recall)
+        self.recall_button.setEnabled("view" in self.prefs)
+        self.center = column(
+            row(
+                self.mode3,
+                button("Home", self.home),
+                button("Bookmark", self.bookmark),
+                self.recall_button,
+                self.manual_button,
+                self.lift,
+            ),
+            self.viewport,
+        )
+        self.center.layout().itemAt(0).widget().layout().addStretch()
+        self.which = combo([])
+        self.which.currentIndexChanged.connect(lambda i: setattr(e, "index", max(0, i)))
+        self.inspect = Readings(["Signal", "Reading"], 10)
+        self.inspect.horizontalHeader().hide()
+        self.inspect.setFixedHeight(224)
+        self.inspect.setFocusPolicy(Q.Qt.NoFocus)
+        self.camera = Image("Waiting for flight")
+        self.camera.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Expanding)
+        self.camtype = combo(
+            ["Processed", "Raw", "Threshold", "Flow", "Front", "Detection"]
+        )
+        self.linkbtn = button("Disconnect", lambda: e.post("link", e.index))
+        self.cutbtn = button("Cut motors", lambda: e.post("cut"))
+        self.cutbtn.setObjectName("land")
+        self.right = column(
+            title("Aircraft"),
+            self.which,
+            self.inspect,
+            row(self.linkbtn, self.cutbtn),
+            title("Camera"),
+            self.camtype,
+            self.camera,
+        )
+        self.right.setMinimumWidth(232)
+        self.right.setMaximumWidth(510)
+        up = W.QSplitter()
+        up.addWidget(self.left)
+        up.addWidget(self.center)
+        up.addWidget(self.right)
+        up.setSizes([205, 920, 270])
+        self.tabs = W.QTabWidget()
+        self.tabs.setMinimumHeight(100)
+        self.fleet = Readings(
+            [
+                "Aircraft",
+                "State",
+                "Charge",
+                "Altitude (m)",
+                "Speed (m/s)",
+                "Tracking",
+                "Error (cm)",
+                "Gap (cm)",
+                "Link (dBm)",
+            ],
+            5,
+        )
+        self.fleet.cellClicked.connect(lambda i, j: self.which.setCurrentIndex(i))
+        self.which.currentIndexChanged.connect(self.fleet.selectRow)
+        self.tabs.addTab(self.fleet, "Fleet")
+        self.graph = Image()
+        self.graph.plot = True
+        self.graph.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Expanding)
+        self.field = combo(
+            [
+                "X (m)",
+                "Y (m)",
+                "Altitude (m)",
+                "Roll (°)",
+                "Pitch (°)",
+                "Yaw (°)",
+                "Position error (m)",
+                "Voltage (V)",
+                "Current (A)",
+                "Motor 1 (RPM)",
+                "Motor 2 (RPM)",
+                "Motor 3 (RPM)",
+                "Motor 4 (RPM)",
+                "Temperature (°C)",
+                "Latency (ms)",
+                "Camera (ms)",
+                "Flow support",
+                "Nearest (m)",
+                "Command delay (ms)",
+            ],
+            "Position error (m)",
+        )
+        self.plots = [W.QCheckBox(str(i + 1)) for i in range(5)]
+        for w in self.plots:
+            w.setChecked(True)
+        self.tabs.addTab(column(row(self.field, *self.plots), self.graph), "Telemetry")
+        dashboard = W.QWidget()
+        grid = W.QGridLayout(dashboard)
+        for i in range(6):
+            w = Image()
+            w.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Expanding)
+            sel = (
+                combo(["Raw", "Processed", "Threshold", "Flow", "Front", "Detection"])
+                if i < 5
+                else title("Plan view")
+            )
+            self.views.append((w, sel))
+            if i < 5:
+                sel.setAccessibleName(f"Drone {i + 1} camera")
+                w.mousePressEvent = lambda ev, j=i: self.which.setCurrentIndex(j)
+            grid.addWidget(
+                column(row(str(i + 1) if i < 5 else "", sel), w), i // 3, i % 3
+            )
+        self.tabs.addTab(dashboard, "Vision")
+        self.logs = [logbox() for _ in range(4)]
+        for w, name in zip(self.logs, ["Network", "Events", "Console", "Performance"]):
+            self.tabs.addTab(w, name)
+        self.timeline = W.QSlider(Q.Qt.Horizontal)
+        self.timeline.valueChanged.connect(self.seek)
+        self.markers = combo([])
+        self.markers.activated.connect(
+            lambda i: self.timeline.setValue(self.markers.itemData(i))
+        )
+        self.playbar = row(
+            button("Open", self.open),
+            button("<<", lambda: self.play(-1)),
+            button("<", lambda: self.jump(-1)),
+            self.timeline,
+            button(">", lambda: self.jump(1)),
+            button(">>", lambda: self.play(1)),
+            self.markers,
+            button("Live", self.live),
+        )
+        self.export_btn = button("Export replay to MP4", self.export)
+        self.tabs.addTab(column(self.playbar, self.export_btn), "Review")
+        self.split = W.QSplitter(Q.Qt.Vertical)
+        self.split.addWidget(up)
+        self.split.addWidget(self.tabs)
+        self.split.setSizes([700, 170])
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
+        self.tabs.currentChanged.connect(self.tab_changed)
+        self.note = W.QLabel("Select a routine or start manual flight")
+        self.note.setObjectName("muted")
+        self.note.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+        self.note.setTextFormat(Q.Qt.PlainText)
+        self.up = up
+        self.up.setStretchFactor(1, 1)
+        self.up.setSizes(self.prefs.get("sizes", [205, 1000, 256]))
+        self.up.setCollapsible(1, False)
+        self.split.setCollapsible(0, False)
+        for widget, name in [
+            (self.which, "Selected aircraft"),
+            (self.mode, "Control mode"),
+            (self.mode3, "Viewport"),
+            (self.mat, "Mission mat"),
+            (self.wind, "Airflow"),
+            (self.net, "Radio profile"),
+            (self.speed, "Simulation speed"),
+            (self.size, "Aircraft count for centralized Echelon"),
+            (self.field, "Chart variable"),
+            (self.cycles, "Cruise cycles"),
+            (self.camtype, "Camera view"),
+            (self.timeline, "Recording position"),
+            (self.markers, "Event markers"),
+            (self.routines, "Routines"),
+        ]:
+            widget.setAccessibleName(name)
+            widget.setToolTip(name)
+        self.mode.currentTextChanged.connect(self.enable_fleet)
+        self.routines.currentRowChanged.connect(self.enable_fleet)
+        self.enable_fleet()
+        self.setCentralWidget(
+            column(
+                row(
+                    self.status,
+                    self.runbtn,
+                    self.pause,
+                    self.stopbtn,
+                    button("Reset", self.reset),
+                    "Speed",
+                    self.speed,
+                    self.record,
+                    self.stats,
+                ),
+                self.split,
+                self.note,
+            )
+        )
+        if "--control" not in sys.argv:
+            self.mode.setCurrentText(self.prefs.get("control", args.control))
+        self.camtype.setCurrentText(self.prefs.get("camera", "Processed"))
+        self.field.setCurrentText(self.prefs.get("metric", "Position error (m)"))
+        for (_, sel), mode in zip(self.views[:5], self.prefs.get("feeds", [])):
+            sel.setCurrentText(mode)
+        self.menus()
+        self.history_time = -1
+        self.fps = self.rtf = 0.0
+        self.frames = 0
+        self.wall = time.monotonic()
+        self.simtime = 0
+        self.last_ui = 0
+        self.timer = Q.QTimer(self)
+        self.timer.timeout.connect(self.draw)
+        self.timer.start(round(1000 / self.c["render_fps"]))
+        self.watcher = Q.QTimer(self)
+        self.watcher.timeout.connect(self.watch)
+        self.watcher.start(4500)
+        self.out = sys.stdout
+        sys.stdout = Console(sys.stdout, e.messages)
+        e.start()
+
+    def tab_changed(self, i):
+        h = self.split.height()
+        bottom = (
+            round(0.52 * h)
+            if i == 2
+            else (self.prefs.get("bottom", 174) if i != 7 else 105)
+        )
+        self.split.setSizes([max(250, h - bottom), bottom])
+
+    def enable_fleet(self, *_):
+        i = self.routines.currentRow()
+        enabled = (
+            i >= 0
+            and self.mode.currentText() == "centralized"
+            and "echelon" in self.scripts["scripts"][i]["args"].lower()
+        )
+        if not enabled:
+            self.size.setCurrentText("5")
+        self.size.setEnabled(enabled)
+
+    def colors(self):
+        self.prefs["light"] = not self.prefs.get("light", False)
+        theme(self.prefs["light"])
+
+    def menus(self):
+        e = self.engine
+        for name, actions in {
+            "File": [
+                ("Open recording", "Ctrl+O", self.open),
+                ("Load profile", "", self.import_profile),
+                ("Save profile", "", self.save_profile),
+                (
+                    "Save snapshot",
+                    "Ctrl+S",
+                    lambda: e.post("save", RUNS / "snapshot.json"),
+                ),
+                (
+                    "Restore flight state",
+                    "",
+                    lambda: e.post("restore", RUNS / "snapshot.json"),
+                ),
+                ("Quit", "Ctrl+Q", self.close),
+            ],
+            "Routines": [
+                ("Add script", "Ctrl+N", self.add_script),
+                ("Edit arguments", "Ctrl+E", self.edit_script),
+                ("Move up", "Alt+Up", lambda: self.reorder(-1)),
+                ("Move down", "Alt+Down", lambda: self.reorder(1)),
+                ("Import layout", "", self.import_layout),
+                ("Export layout", "", self.export_layout),
+                (
+                    "Default routines",
+                    "",
+                    lambda: self.layout_update(layout.defaults(self.names)),
+                ),
+            ],
+            "Simulation": [
+                ("Position mode", "F3", lambda: e.post("position")),
+                ("Fleet status", "F4", lambda: self.tabs.setCurrentIndex(0)),
+                ("Toggle link", "F5", lambda: e.post("link", e.index)),
+                (
+                    "Radio profile",
+                    "F8",
+                    lambda: self.net.setCurrentIndex(
+                        (self.net.currentIndex() + 1) % self.net.count()
+                    ),
+                ),
+                ("Record flights", "F9", self.record.toggle),
+                ("Review latest", "F10", lambda: self.open(e.latest)),
+                ("Run", "Return", self.launch),
+                ("Pause", "Space", self.toggle),
+                ("Land", "L", lambda: e.post("land")),
+                ("Reset", "R", self.reset),
+                ("Manual", "M", self.manual),
+                ("Lift or land", "T", lambda: e.post("toggle")),
+                ("Collision demo", "K", lambda: self.start(preset("collision-demo"))),
+                ("Toggle leader monitor", "F6", lambda: e.post("monitor")),
+            ],
+            "Environment": [
+                (
+                    "Change mat",
+                    "B",
+                    lambda: self.mat.setCurrentIndex(
+                        (self.mat.currentIndex() + 1) % self.mat.count()
+                    ),
+                ),
+                ("Room editor", "", lambda: self.apply(editor(self.c))),
+                ("Settings", "F2", lambda: self.apply(settings(self.c))),
+                ("Shortcuts", "", self.shortcuts),
+            ],
+            "View": [
+                ("Follow aircraft", "F", lambda: self.mode3.setCurrentText("Follow")),
+                ("Estimated position", "G", lambda: self.flags["Estimate"].toggle()),
+                (
+                    "Camera mode",
+                    "X",
+                    lambda: self.camtype.setCurrentIndex(
+                        (self.camtype.currentIndex() + 1) % self.camtype.count()
+                    ),
+                ),
+                ("Switch light / dark", "", self.colors),
+                ("Home", "Home", self.home),
+                ("Full screen", "F11", self.full),
+                (
+                    "Next drone",
+                    "C",
+                    lambda: self.which.setCurrentIndex((e.index + 1) % 5),
+                ),
+                ("Placement", "P", lambda: self.mode3.setCurrentText("Placement")),
+                ("Camera grid", "V", lambda: self.tabs.setCurrentIndex(2)),
+            ],
+            "Research": [
+                ("Export ROS 2 bag", "", self.bag),
+                ("Experiments", "", self.batch),
+                ("Compare reports", "", self.reports),
+                ("Compare flight", "", self.compare),
+                ("Fit selected aircraft", "", self.fit),
+                ("Validate with held-out CSV", "", self.validate_csv),
+                ("Load network trace", "", self.trace),
+                ("Watch and run regression", "", self.regress),
+                ("Loopback SDK", "", self.endpoints),
+                ("Read-only web dashboard", "", self.dashboard),
+            ],
+            "Help": [("Guide", "F1", self.help), ("Walkthrough", "", self.tutorial)],
+        }.items():
+            menu = self.menuBar().addMenu(name)
+            for text, key, fn in actions:
+                act = menu.addAction(text)
+                act.setShortcut(self.prefs.get("keys", {}).get(text, key))
+                act.triggered.connect(lambda checked=False, fn=fn: fn())
+                self.actions[text] = act
+        menu = self.menuBar().addMenu("Overlays")
+        for name in view.OVERLAYS:
+            a = menu.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(name in self.prefs.get("flags", ["Identity", "Warning"]))
+            self.flags[name] = a
+
+    def full(self):
+        hide = not self.isFullScreen()
+        for w in (self.left, self.right, self.tabs):
+            w.setVisible(not hide)
+        self.showFullScreen() if hide else self.showNormal()
+
+    def shortcuts(self):
+        d = dialog("Keyboard shortcuts")
+        scroll = W.QScrollArea()
+        scroll.setWidgetResizable(True)
+        box = W.QWidget()
+        form = W.QFormLayout(box)
+        scroll.setWidget(box)
+        d.box.addWidget(scroll)
+        edits = {}
+        for k, a in self.actions.items():
+            edits[k] = W.QKeySequenceEdit(a.shortcut())
+            form.addRow(k, edits[k])
+        d.box.addWidget(button("Save", d.accept))
+        if d.exec():
+            self.prefs["keys"] = {
+                k: w.keySequence().toString() for k, w in edits.items()
+            }
+            for k, a in self.actions.items():
+                a.setShortcut(self.prefs["keys"][k])
+
+    def toggle(self):
+        if self.review:
+            self.rate = 0 if self.rate else 1
+        else:
+            self.engine.post("pause")
+
+    def manual(self):
+        if self.review:
+            return
+        if self.mode3.currentText() == "Placement":
+            self.mode3.setCurrentText("Orbit")
+        self.engine.post("launch", "idle" if self.engine.manual else "manual", None)
+
+    def launch(self, *a):
+        i = self.routines.currentRow()
+        if i < 0:
+            self.note.setText("Select a routine first")
+            return
+        self.start(self.scripts["scripts"][i].copy())
+
+    def start(self, item):
+        if self.review:
+            return
+        from tello_launch import resolve
+
+        if (
+            item["file"] == "main.py"
+            and self.size.currentText() != "5"
+            and "--fleet-size" not in item["args"]
+        ):
+            item["args"] += " --fleet-size " + self.size.currentText()
+        try:
+            resolve(item, self.mode.currentText())
+        except ValueError as ex:
+            return error(ex)
+        if self.mode3.currentText() == "Placement":
+            self.mode3.setCurrentText("Orbit")
+        self.args.control = self.mode.currentText()
+        self.args.cycles = self.cycles.value()
+        self.engine.post("launch", "script-0", item)
+
+    def layout_update(self, data, index=-1):
+        try:
+            layout.save(layout.CONFIG, data)
+        except (ValueError, OSError) as ex:
+            return error(ex)
+        self.routines.clear()
+        self.scripts = data
+        self.routines.addItems([item["label"] for item in data["scripts"]])
+        self.mode.setCurrentText(data["control"])
+        self.routines.setCurrentRow(index)
+
+    def edit_script(self):
+        index = self.routines.currentRow()
+        if index < 0:
+            return
+        data = copy.deepcopy(self.scripts)
+        item = data["scripts"][index]
+        d = dialog("Routine arguments")
+        d.resize(620, 180)
+        label = W.QLineEdit(item["label"])
+        args = W.QLineEdit(item["args"])
+        d.box.addWidget(W.QLabel(item["file"]))
+        d.box.addWidget(row("Label", label))
+        d.box.addWidget(row("Arguments", args))
+        d.box.addWidget(row(button("Cancel", d.reject), button("Save", d.accept)))
+        if d.exec():
+            item.update(label=label.text(), args=args.text())
+            self.layout_update(data, index)
+
+    def reorder(self, step):
+        i = self.routines.currentRow()
+        j = i + step
+        data = copy.deepcopy(self.scripts)
+        items = data["scripts"]
+        if i >= 0 and 0 <= j < len(items):
+            items.insert(j, items.pop(i))
+            self.layout_update(data, j)
+
+    def import_layout(self):
+        path = pick("Import layout")
+        if path:
+            self.layout_update(json.loads(Path(path).read_text()))
+
+    def export_layout(self):
+        path = W.QFileDialog.getSaveFileName(
+            self, "Export layout", str(RUNS / "routines.json"), "*.json"
+        )[0]
+        if path:
+            layout.save(Path(path), dict(self.scripts, control=self.mode.currentText()))
+
+    def add_script(self):
+        item = script()
+        if item:
+            data = copy.deepcopy(self.scripts)
+            data["scripts"].append(item)
+            try:
+                layout.save(layout.CONFIG, data)
+            except ValueError as ex:
+                return error(ex)
+            self.scripts = data
+            self.routines.addItem(item["label"])
+
+    def remove(self):
+        i = self.routines.currentRow()
+        if i >= 0 and self.routines.count() > 1:
+            self.routines.takeItem(i)
+            self.scripts["scripts"].pop(i)
+            layout.save(layout.CONFIG, self.scripts)
+            self.enable_fleet()
+
+    def apply(self, c):
+        if not c:
+            return
+        config.validate(c)
+        self.c = c
+        config.save(config.CONFIG, c)
+        self.wind.setCurrentText(c["airflow"])
+        self.net.setCurrentText(c["network"])
+        self.reset()
+
+    def reset(self):
+        self.live()
+        self.mat.setCurrentIndex(0)
+        self.routines.clearSelection()
+        self.routines.setCurrentRow(-1)
+        self.timer.setInterval(round(1000 / self.c["render_fps"]))
+        optics = dict(self.args.optics)
+        optics.update({k: self.c[k] for k in ("window", "overhead", "camera_fps")})
+        self.engine.post(
+            "reset",
+            self.c,
+            optics,
+            "perfect" if self.c["profile"] == "Perfect" else "realistic",
+            self.net.currentText(),
+        )
+
+    def import_profile(self):
+        p = pick("Import hardware and environment")
+        if p:
+            self.apply(config.load(p, self.c["hardware"]))
+
+    def save_profile(self):
+        p = W.QFileDialog.getSaveFileName(
+            self, "Export", str(RUNS / "profile.json"), "*.json"
+        )[0]
+        if p:
+            config.save(p, self.c)
+
+    def view_changed(self, name):
+        if name == "Compare" and not self.other:
+            self.mode3.setCurrentIndex(0)
+            self.compare()
+            return
+        self.top = name in ("Top down", "Placement")
+        if name == "Placement" and self.engine.active and not self.engine.paused:
+            self.engine.post("pause")
+        self.focus = self.engine.index if name == "Follow" else None
+
+    def home(self):
+        self.mode3.setCurrentIndex(0)
+        if self.renderer:
+            cam = self.renderer.cam
+            cam.lookat[:] = [0, 0, 0.23]
+            cam.distance = 5.4
+            cam.azimuth = 122
+            cam.elevation = -39
+
+    def bookmark(self):
+        if not self.renderer:
+            return
+        self.recall_button.setEnabled(True)
+        cam = self.renderer.cam
+        self.prefs["view"] = [
+            cam.distance,
+            cam.azimuth,
+            cam.elevation,
+            cam.lookat.tolist(),
+        ]
+
+    def recall(self):
+        if "view" in self.prefs:
+            self.home()
+            cam = self.renderer.cam
+            cam.distance, cam.azimuth, cam.elevation, cam.lookat[:] = self.prefs["view"]
+
+    def press(self, e):
+        if self.project is None or not hasattr(self.viewport, "shape"):
+            return
+        p = self.viewport.xy(e)
+        dist, i = min(
+            (
+                (np.linalg.norm(p - self.project(x)), j)
+                for j, x in enumerate(self.f.pos)
+                if self.project(x) is not None
+            ),
+            default=(999, 0),
+        )
+        if dist < 40:
+            self.which.setCurrentIndex(i)
+        self.drag = p
+
+    def follow(self, e):
+        self.press(e)
+        self.mode3.setCurrentText("Follow")
+
+    def move(self, e):
+        if self.drag is None:
+            return
+        p = self.viewport.xy(e)
+        delta = p - self.drag
+        self.drag = p
+        if self.mode3.currentText() == "Placement" and not self.review:
+            i = self.engine.index
+            v = self.f.pos[i, :2]
+            xy = (p - self.project([0, 0, 0])) * [1, -1] / 150
+            yaw = np.deg2rad(self.f.metrics[i, 5])
+            if e.buttons() & Q.Qt.RightButton:
+                yaw = np.arctan2(*(xy - v)[::-1])
+                xy = v
+            elif self.c["snap"]:
+                xy = np.round(xy / self.c["snap"]) * self.c["snap"]
+            self.engine.post("place", i, xy, yaw)
+        elif not self.top:
+            cam = self.renderer.cam
+            cam.azimuth -= delta[0] * 0.35
+            cam.elevation = np.clip(cam.elevation - delta[1] * 0.35, -89, 20)
+
+    def zoom(self, e):
+        if self.renderer:
+            self.renderer.cam.distance = np.clip(
+                self.renderer.cam.distance * 0.9 ** (e.angleDelta().y() / 120), 0.26, 25
+            )
+
+    def keyPressEvent(self, event):
+        self.keys.add(event.key())
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        self.keys.discard(event.key())
+        super().keyReleaseEvent(event)
+
+    def controls(self):
+        def held(k):
+            return int(k in self.keys)
+
+        axes = np.array(
+            [
+                held(87) - held(83),
+                held(65) - held(68),
+                held(Q.Qt.Key_Up) - held(Q.Qt.Key_Down),
+                held(81) - held(69),
+            ],
+            float,
+        )
+        if glfw.joystick_is_gamepad(glfw.JOYSTICK_1):
+            state = glfw.get_gamepad_state(glfw.JOYSTICK_1)
+            if state:
+                x, y, u, v = state.axes[:4]
+                stick = np.array([-v, -u, -y, -x])
+                d = self.c["deadzone"]
+                axes += np.sign(stick) * np.maximum(0, abs(stick) - d) / (1 - d)
+        self.engine.sticks = (
+            np.clip(axes * self.c["controller_gain"], -1, 1)
+            if self.isActiveWindow()
+            else np.zeros(4)
+        )
+
+    def map(self, f, flags):
+        img = np.full((540, 960, 3), (11, 21, 32), np.uint8)
+
+        def project(p):
+            return tuple(
+                np.clip([480 + 150 * p[0], 270 - 150 * p[1]], -3000, 3000).astype(int)
+            )
+
+        cv.rectangle(img, (255, 45), (705, 495), (26, 49, 62), -1)
+        for j in range(7):
+            cv.line(img, (255, 45 + j * 75), (705, 45 + j * 75), (50, 77, 92))
+            cv.line(img, (255 + j * 75, 45), (255 + j * 75, 495), (50, 77, 92))
+        for k, p, b in config.obstacles(self.renderer.c):
+            if k != "Ceiling":
+                cv.rectangle(img, project(p - b), project(p + b), (119, 102, 84), 2)
+        for i, p in enumerate(f.pos):
+            angle = np.deg2rad(f.metrics[i, 5])
+            tip = project(p + [0.19 * np.cos(angle), 0.19 * np.sin(angle), 0])
+            cv.arrowedLine(img, project(p), tip, view.color(f, i), 2, tipLength=0.4)
+            if i == self.engine.index:
+                cv.circle(img, tip, 4, view.WHITE, 1)
+                view.label(
+                    img,
+                    (15, 26),
+                    f"#{i + 1}    {np.rad2deg(angle):.1f} deg    {p[2]:.2f} m",
+                )
+        return view.overlay(
+            img, f, project, self.hist, flags, self.engine.index
+        ), project
+
+    def camera_frame(self, f, i, kind):
+        if kind in ("Front", "Detection"):
+            if self.review:
+                # Front views in playback are re-rendered from recorded poses.
+                if self.renderer.video is None:
+                    self.renderer.video = view.mj.Renderer(f.model, 180, 320)
+                self.renderer.video.update_scene(
+                    self.renderer.data,
+                    f"front{i + 1}",
+                    scene_option=self.renderer.options,
+                )
+                img = self.renderer.video.render()
+            else:
+                img = self.renderer.feed(f, i, self.engine)
+            if img is not None:
+                return view.detect(img) if kind == "Detection" else img
+        elif f.track[i].frame is not None:
+            return render_frame(f.track[i], kind)
+        img = np.full((240, 320, 3), (12, 22, 33), np.uint8)
+        view.label(
+            img,
+            (20, 125),
+            "Video was not recorded" if self.review else "Waiting for image",
+        )
+        return img
+
+    def draw(self):
+        e = self.engine
+        now = time.monotonic()
+        if self.review:
+            if self.rate and now - self.last >= 0.1 / e.speed:
+                self.jump(self.rate)
+                self.last = now
+            f = self.review_frame
+        else:
+            f = e.frame
+        if f is None:
+            self.note.setText(e.status)
+            return
+        if (
+            self.renderer is None
+            or self.renderer.model is not f.model
+            or (not self.review and self.f and f.t < self.f.t)
+        ):
+            if self.renderer:
+                self.renderer.close()
+            prior = self.renderer.cam if self.renderer else None
+            self.renderer = view.Render(
+                f.model, self.review.config if self.review else self.c
+            )
+            if prior is not None:
+                self.renderer.cam = prior
+            if not self.review:
+                self.hist.clear()
+            self.history_time = -1
+            self.simtime = f.t
+            if not self.which.count():
+                self.which.addItems(
+                    [
+                        f"{j + 1}    {name.split('-')[0].title()}"
+                        for j, name in enumerate(f.colors)
+                    ]
+                )
+                for j, w in enumerate(self.plots):
+                    w.setText(f"{j + 1}  {f.colors[j].split('-')[0].title()}")
+        self.f = f
+        i = e.index
+        r = self.renderer
+        self.frames += 1
+        if not self.review and f.t - self.history_time >= 0.095:
+            self.hist.append(f)
+            self.history_time = f.t
+        if e.manual:
+            self.controls()
+        if now - self.wall > 0.6:
+            self.fps = self.frames / (now - self.wall)
+            self.rtf = (f.t - self.simtime) / (now - self.wall)
+            self.frames = 0
+            self.wall = now
+            self.simtime = f.t
+        flags = {k for k, v in self.flags.items() if v.isChecked()}
+        if self.focus is not None:
+            r.cam.lookat[:] += 0.22 * (f.pos[i] - r.cam.lookat)
+            r.cam.distance += 0.16 * (1.25 - r.cam.distance)
+        r.load(f)
+        if self.top:
+            img, self.project = self.map(f, flags)
+        elif self.mode3.currentText() == "First person":
+            img = self.camera_frame(f, i, "Front")
+            self.project = None
+        elif self.mode3.currentText() == "Compare" and self.other:
+            other = self.other.get(
+                min(
+                    self.other.n - 1,
+                    np.searchsorted(
+                        self.other.times,
+                        f.t
+                        - (self.review.times[0] if self.review else 0)
+                        + self.other.times[0],
+                    ),
+                ),
+                False,
+            )
+            img = np.hstack(
+                [
+                    self.map(
+                        x, flags - {"Actual trail", "Estimated trail", "Command path"}
+                    )[0]
+                    for x in (f, other)
+                ]
+            )
+            self.project = None
+        else:
+            img, self.project = r.view(f)
+            view.overlay(img, f, self.project, self.hist, flags, i)
+        if (
+            self.project
+            and img.shape[1] == 960
+            and self.viewport.width() / max(1, self.viewport.height()) < 1.38
+        ):
+            offset = 142 if self.top else 98
+            origin = self.project
+
+            def crop(p):
+                v = origin(p)
+                return (v[0] - offset, v[1]) if v else None
+
+            self.project = crop
+            img = img[:, offset:-offset]
+        self.viewport.show_rgb(img)
+        if now - self.last_ui < 0.085:
+            return
+        self.last_ui = now
+        if self.right.isVisible():
+            self.camera.show_rgb(self.camera_frame(f, i, self.camtype.currentText()))
+        self.pause.setText(
+            "Resume" if (not self.rate if self.review else e.paused) else "Pause"
+        )
+        self.status.setText(
+            "Replay"
+            if self.review
+            else "Paused"
+            if e.paused
+            else "Recording"
+            if e.active and e.sim.recorder
+            else "Flying"
+            if f.flying.any()
+            else "Running"
+            if e.active
+            else "Ready"
+        )
+        self.manual_button.setChecked(e.manual)
+        for w in (self.manual_button, self.mat, self.wind, self.net, self.record):
+            w.setEnabled(not self.review)
+        for k in (
+            "Toggle link",
+            "Radio profile",
+            "Change mat",
+            "Record flights",
+            "Position mode",
+            "Collision demo",
+            "Manual",
+            "Toggle leader monitor",
+            "Save snapshot",
+            "Placement",
+        ):
+            self.actions[k].setEnabled(not self.review)
+        self.actions["Restore flight state"].setEnabled(
+            not self.review and not e.active and (RUNS / "snapshot.json").exists()
+        )
+        self.actions["Review latest"].setEnabled(not e.active and bool(e.latest))
+        selected = self.routines.currentRow()
+        self.actions["Edit arguments"].setEnabled(selected >= 0)
+        self.actions["Move up"].setEnabled(selected > 0)
+        self.actions["Move down"].setEnabled(0 <= selected < self.routines.count() - 1)
+        self.actions["Run"].setEnabled(
+            not self.review and self.routines.currentRow() >= 0
+        )
+        self.actions["Pause"].setEnabled(bool(e.active or self.review))
+        self.actions["Land"].setEnabled(e.active and not self.review)
+        self.actions["Lift or land"].setEnabled(e.manual)
+        self.actions["Export ROS 2 bag"].setEnabled(bool(self.review))
+        self.actions["Validate with held-out CSV"].setEnabled(bool(self.review))
+        self.export_btn.setEnabled(bool(self.review))
+        for w in self.playbar.findChildren(W.QPushButton):
+            if w.text() != "Open":
+                w.setEnabled(bool(self.review))
+        self.timeline.setEnabled(bool(self.review))
+        self.runbtn.setEnabled(not self.review and self.routines.currentRow() >= 0)
+        self.stopbtn.setEnabled(not self.review and e.active)
+        self.pause.setEnabled(bool(self.review or e.active))
+        self.lift.setEnabled(bool(e.manual and not self.review))
+        self.lift.setText("Land drone" if f.flying[i] else "Take off")
+        self.linkbtn.setText("Disconnect" if f.links[i] else "Reconnect")
+        self.linkbtn.setEnabled(not self.review)
+        self.cutbtn.setEnabled(not self.review and bool(f.flying[i]))
+        self.stats.setText(
+            f"{int(f.t // 60):02d}:{f.t % 60:04.1f}     {self.fps:.0f} FPS    {self.rtf:.2f}× real time    {f.stage.capitalize()}"
+        )
+        self.note.setText(
+            (
+                "Left drag to move    Right drag to rotate"
+                if self.mode3.currentText() == "Placement"
+                else "WASD move    Q/E turn    Arrows climb / descend"
+                if e.manual
+                else f.phase
+                if e.active or self.review
+                else e.status
+            )
+            + "    /    "
+            + str(self.src["branch"])
+            + "  "
+            + self.src["commit"][:9]
+            + ("    /    Source changed" if getattr(self, "changed", False) else "")
+            + ("    /    Recording" if e.active and e.sim.recorder else "")
+        )
+        m = f.metrics[i]
+        err = f"{100 * m[6]:.1f} cm" if f.mapped[i] else "Unknown"
+        data = [
+            ("Charge", f"{f.battery[i]:.0%}   {m[7]:.2f} V"),
+            ("Temperature", f"{m[13]:.1f} C"),
+            ("Altitude", f"{m[2] * 100:.1f} cm"),
+            ("Speed", f"{np.linalg.norm(f.v[i]) * 100:.1f} cm/s"),
+            ("Vision", f.track[i].state),
+            ("Error", err),
+            ("Radio", f"{f.rssi[i]:.0f} dBm   {m[14]:.0f} ms"),
+            ("Closest", f"{m[17] * 100:.1f} cm"),
+            ("State", f.reason[i] or ("Flying" if f.flying[i] else "Ground")),
+        ]
+        data[0] = ("Charge", f"{f.battery[i]:.1%}")
+        data[6] = ("Signal", f"{f.rssi[i]:.0f} dBm" if f.links[i] else "Offline")
+        data.insert(1, ("Voltage", f"{m[7]:.2f} V"))
+        for n, pair in enumerate(data):
+            self.inspect.update_row(n, pair)
+        tab = self.tabs.currentIndex()
+        if tab == 0:
+            for j in range(5):
+                metrics = f.metrics[j]
+                state = f.reason[j] or (
+                    "Damaged" if f.damage[j] else "Flying" if f.flying[j] else "Ground"
+                )
+                self.fleet.update_row(
+                    j,
+                    [
+                        f"{j + 1}  {f.colors[j].split('-')[0].title()}",
+                        state,
+                        f"{f.battery[j]:.1%}",
+                        f"{metrics[2]:.2f}",
+                        f"{np.linalg.norm(f.v[j]):.2f}",
+                        f.track[j].state if f.flying[j] else "—",
+                        f"{100 * metrics[6]:.1f}" if f.mapped[j] else "—",
+                        f"{100 * metrics[17]:.1f}",
+                        f"{f.rssi[j]:.0f}" if f.links[j] else "Offline",
+                    ],
+                )
+        elif tab == 1:
+            k = self.field.currentIndex()
+            self.graph.show_rgb(
+                view.chart(
+                    self.hist,
+                    k,
+                    [j for j, w in enumerate(self.plots) if w.isChecked()],
+                    self.other.metrics[:, :, k] if self.other else (),
+                )
+            )
+        elif tab == 2:
+            for j, (panel, sel) in enumerate(self.views):
+                tile = (
+                    self.camera_frame(f, j, sel.currentText()).copy()
+                    if j < 5
+                    else self.map(f, flags)[0]
+                )
+                if j < 5:
+                    sel.setToolTip(
+                        f"{f.colors[j]}   {f.track[j].state}   {f.track[j].matches} dots"
+                    )
+                panel.show_rgb(tile)
+        elif 3 <= tab <= 6:
+            text = [
+                "\n".join(
+                    f"#{j + 1}   {f.rssi[j]:.1f} dBm    {f.metrics[j, 14]:.0f} ms   drops {f.lost[j]}   {'online' if f.links[j] else 'offline'}"
+                    for j in range(5)
+                )
+                + "\n"
+                + "\n".join(
+                    "   ".join(map(str, x))
+                    for x in reversed(f.events)
+                    if int(x[1]) == i + 1
+                ),
+                "\n".join("    ".join(map(str, x)) for x in reversed(f.events)),
+                "\n".join(list(e.messages)[-70:]),
+                f"Rendering   {self.fps:.1f} FPS     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\nControl  100 Hz    Frame budget used by simulation  {e.load:.0%}\nDownward image synthesis (ms)   {f.metrics[:, 15].round(2)}\nCamera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}",
+            ][tab - 3]
+            w = self.logs[tab - 3]
+            if w.toPlainText() != text and not w.textCursor().hasSelection():
+                bar = w.verticalScrollBar()
+                at_end = bar.value() >= bar.maximum() - 1
+                value = bar.value()
+                w.setPlainText(text)
+                bar.setValue(bar.maximum() if tab == 5 and at_end else value)
+
+    def live(self):
+        self.review = None
+        self.rate = 0
+        self.other = None
+        self.markers.clear()
+        if self.mode3.currentText() == "Compare":
+            self.home()
+
+    def open(self, path=None):
+        if self.engine.active:
+            return error("Land before opening replay.")
+        path = path or W.QFileDialog.getExistingDirectory(self, "Recording", str(RUNS))
+        if not path:
+            return
+        self.review = Playback(path)
+        self.rate = 0
+        self.step = 0
+        self.tabs.setCurrentIndex(7)
+        self.timeline.setRange(0, self.review.n - 1)
+        self.seek(0)
+        self.timeline.setValue(0)
+        self.markers.clear()
+        for t, i, k, evt, cmd, detail in self.review.events:
+            if evt in ("received", "ack", "auto-land", "timeout", "M12 acquired"):
+                self.markers.addItem(
+                    f"{t}s   #{i} {evt} {cmd}",
+                    int(np.searchsorted(self.review.times, float(t))),
+                )
+
+    def seek(self, j):
+        if self.review:
+            self.step = j
+            self.review_frame = self.review.get(j)
+            self.hist = deque(
+                (self.review.get(n, False) for n in range(max(0, j - 110), j + 1)),
+                maxlen=150,
+            )
+
+    def play(self, rate):
+        if self.review:
+            self.rate = rate
+
+    def jump(self, n):
+        if self.review:
+            if not 0 <= self.step + n < self.review.n:
+                self.rate = 0
+            self.timeline.setValue(self.step + n)
+
+    def export(self):
+        if self.review:
+            self.review.export(
+                self.renderer, {k for k, v in self.flags.items() if v.isChecked()}
+            )
+            W.QMessageBox.information(
+                self, "MP4 saved", str(self.review.path / "review.mp4")
+            )
+
+    def compare(self):
+        path = W.QFileDialog.getExistingDirectory(self, "Reference flight", str(RUNS))
+        if path:
+            self.other = Playback(path)
+            self.mode3.setCurrentText("Compare")
+            self.tabs.setCurrentIndex(1)
+
+    def fit(self):
+        path = pick("Training flight", repository(), "*.csv")
+        if path:
+            c = copy.deepcopy(self.c)
+            fit = study.calibrate(path, c["hardware"][self.f.colors[self.engine.index]])
+            c["profile"] = "Measured"
+            self.apply(c)
+            W.QMessageBox.information(
+                self, "Measured diagnostics", json.dumps(fit, indent=2)
+            )
+
+    def validate_csv(self):
+        if not self.review:
+            return error("Open a recorded flight first")
+        path = pick("Held-out flight", repository(), "*.csv")
+        if path:
+            import tello_research, hashlib
+
+            if any(
+                h.get("fit", {}).get("sha256")
+                == hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                for h in self.review.config["hardware"].values()
+            ):
+                return error("Use a separate flight")
+            result = tello_research.compare(
+                self.review.path, path, self.engine.index + 1
+            )
+            W.QMessageBox.information(
+                self, "Held-out errors", json.dumps(result, indent=1)
+            )
+
+    def trace(self):
+        p = pick("Recorded channel", RUNS, "channel.csv")
+        if p:
+            self.apply(dict(self.c, trace=p))
+
+    def bag(self):
+        if self.review:
+            W.QMessageBox.information(
+                self, "ROS 2 bag", str(interfaces.bag(self.review))
+            )
+        else:
+            error("Open a recording first")
+
+    def endpoints(self):
+        if not self.sdk:
+            if sys.platform == "linux":
+                interfaces.unix_service(self.engine, "sdk")
+            else:
+                interfaces.endpoint(self.engine)
+            self.sdk = True
+            W.QMessageBox.information(
+                self,
+                "Offline SDK",
+                "UDP 127.0.0.1 ports 18889 through 18893"
+                + (
+                    "\nRun runtime/bin/python3.10 src/lab_bridge.py --sdk outside the sandbox."
+                    if sys.platform == "linux"
+                    else ""
+                ),
+            )
+
+    def dashboard(self):
+        if sys.platform == "linux":
+            if not self.web:
+                interfaces.unix_service(self.engine, "dashboard")
+                self.web = True
+            W.QMessageBox.information(
+                self,
+                "Host relay",
+                "Run runtime/bin/python3.10 src/lab_bridge.py on the host.\nAdd --sdk to also expose the enabled simulator SDK.\nhttp://127.0.0.1:18760",
+            )
+            return
+        if not self.web:
+            self.web = interfaces.dashboard(self.engine)
+        W.QMessageBox.information(self, "Read only", "http://127.0.0.1:18760")
+
+    def batch(self):
+        d = dialog("Monte Carlo")
+        form = W.QFormLayout()
+        d.box.addLayout(form)
+        routine = combo(["column", "arrow", "echelon", "diamond", "square", "wave"])
+        form.addRow("Routine", routine)
+        fields = {}
+        for k, v in dict(
+            trials=10,
+            seed=42,
+            offset_cm=5,
+            angle_deg=10,
+            min_health=0.75,
+            variation=0.03,
+        ).items():
+            fields[k] = W.QLineEdit(str(v))
+            form.addRow(k.replace("_", " "), fields[k])
+        d.box.addWidget(
+            W.QLabel(
+                "Randomizes placement, yaw, light, battery, motors and camera quality."
+            )
+        )
+        d.box.addWidget(button("Run batch", d.accept))
+        if d.exec():
+            words = [routine.currentText(), "--randomize"]
+            for k, w in fields.items():
+                words.extend(["--" + k.replace("_", "-"), w.text()])
+            self.regression = words
+            self.run_batch()
+
+    def run_batch(self):
+        if self.child and self.child.state() != Q.QProcess.NotRunning:
+            return error("Batch already running")
+        self.child = Q.QProcess(self)
+        path = RUNS / "trial-input.json"
+        config.save(path, dict(self.c, time_limit=180))
+        self.child.setProcessChannelMode(Q.QProcess.MergedChannels)
+        self.child.readyReadStandardOutput.connect(
+            lambda: self.engine.messages.append(
+                bytes(self.child.readAllStandardOutput()).decode(errors="replace")[
+                    -1500:
+                ]
+            )
+        )
+        self.batch_before = set(RUNS.glob("batch-*"))
+        self.child.finished.connect(self.batch_done)
+        self.child.start(
+            sys.executable,
+            [
+                "-EsBu",
+                str(ROOT / "src" / "start.py"),
+                "--headless",
+                "--profile",
+                str(path),
+                "--network",
+                self.net.currentText(),
+                "--control",
+                self.mode.currentText(),
+                *self.regression,
+            ],
+        )
+        self.tabs.setCurrentIndex(5)
+
+    def batch_done(self, code, *_):
+        self.engine.messages.append(f"Batch exited {code}")
+        new = sorted(set(RUNS.glob("batch-*")) - self.batch_before)
+        if code or not new:
+            return
+        path = new[-1] / "report.json"
+        if not path.is_file():
+            return
+        result = json.loads(path.read_text())
+        previous = getattr(self, "previous_report", None)
+        self.previous_report = result
+        self.engine.messages.append(str(path))
+        self.engine.messages.append(
+            "\n".join(
+                f"{k}    {v['mean']:.4f}   {v['ci95']}"
+                for k, v in result.items()
+                if isinstance(v, dict)
+            )
+        )
+        if previous:
+            diff = {
+                k: dict(previous=previous[k]["mean"], current=result[k]["mean"])
+                for k in previous
+                if k != "n" and k in result
+            }
+            config.save(new[-1] / "regression.json", diff)
+            self.engine.messages.append(
+                "Comparison saved to " + str(new[-1] / "regression.json")
+            )
+
+    def reports(self):
+        a = pick("Previous report", RUNS, "report.json")
+        b = pick("Current report", RUNS, "report.json") if a else None
+        if b:
+            x, y = [json.loads(Path(p).read_text()) for p in (a, b)]
+            diff = {k: [x[k]["mean"], y[k]["mean"]] for k in x if k != "n" and k in y}
+            config.save(RUNS / "regression.json", diff)
+            W.QMessageBox.information(
+                self,
+                "Before and after",
+                "\n".join(
+                    f"{k}    {v:.4f}   to   {w:.4f}" for k, (v, w) in diff.items()
+                ),
+            )
+
+    def regress(self):
+        if not self.regression:
+            self.batch()
+        self.auto = bool(self.regression) and not self.auto
+        W.QMessageBox.information(
+            self, "Regression watch", "Enabled" if self.auto else "Disabled"
+        )
+
+    def watch(self):
+        rev = study.revision()
+        if rev != self.src:
+            self.changed = True
+            old = self.src["sha256"]
+            self.src = rev
+            changes = sorted(
+                k
+                for k in set(old) | set(rev["sha256"])
+                if old.get(k) != rev["sha256"].get(k)
+            )
+            self.engine.messages.append(
+                "Source changed. Reload for imported modules. " + ", ".join(changes)
+            )
+            for name in changes:
+                if name in rev["sha256"]:
+                    try:
+                        self.engine.messages.append(
+                            name + "  " + " ".join(study.options(repository() / name))
+                        )
+                    except (OSError, SyntaxError) as ex:
+                        self.engine.messages.append(str(ex))
+            if self.auto:
+                self.run_batch()
+
+    def help(self):
+        d = dialog("Tello Lab guide")
+        w = W.QTextBrowser()
+        w.setMarkdown((ROOT / "README.md").read_text())
+        d.box.addWidget(w)
+        d.exec()
+
+    def tutorial(self):
+        steps = [
+            (
+                "Select a routine and press Run. Use Land before reviewing a recording.",
+                0,
+            ),
+            (
+                "Choose an aircraft on the right and compare its camera with the fleet.",
+                2,
+            ),
+            ("Choose error_m or voltage. Check the aircraft to overlay.", 1),
+            ("Select an aircraft to inspect received commands and replies.", 3),
+            ("Enable REC before running, then land and use Open to scrub.", 7),
+        ]
+        msg, tab = steps[self.tip]
+        self.tip = (self.tip + 1) % len(steps)
+        self.tabs.setCurrentIndex(tab)
+        W.QMessageBox.information(self, "Walkthrough   /   Help to advance", msg)
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.watcher.stop()
+        self.engine.post("quit")
+        self.engine.join(3)
+        if self.child and self.child.state() != Q.QProcess.NotRunning:
+            self.child.terminate()
+            self.child.waitForFinished(2000)
+        if self.web and self.web is not True:
+            self.web.shutdown()
+            self.web.server_close()
+        if self.renderer:
+            self.renderer.close()
+        self.prefs["sizes"] = self.up.sizes()
+        self.prefs["camera"] = self.camtype.currentText()
+        self.prefs["feeds"] = [sel.currentText() for _, sel in self.views[:5]]
+        self.prefs["metric"] = self.field.currentText()
+        self.prefs["control"] = self.mode.currentText()
+        if self.tabs.currentIndex() != 2:
+            self.prefs["bottom"] = self.split.sizes()[1]
+        self.prefs["flags"] = [k for k, a in self.flags.items() if a.isChecked()]
+        config.save(self.ui_path, self.prefs)
+        sys.stdout = self.out
+        event.accept()
+
+
+def desktop(flight, args, names, run):
+    app = W.QApplication.instance() or W.QApplication([])
+    app.setStyle("Fusion")
+    theme(False)
+    glfw.init()
+    win = Lab(flight, args, names, run)
+
+    def exception(kind, value, tb):
+        traceback.print_exception(kind, value, tb)
+        win.engine.messages.append("".join(traceback.format_exception(kind, value, tb)))
+        win.note.setText(str(value))
+
+    sys.excepthook = exception
+    win.show()
+    if args.formation or args.hover_check:
+        win.start(preset(args.formation or "hover-check"))
+    elif args.manual:
+        win.manual()
+    app.exec()
+    glfw.terminate()

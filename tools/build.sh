@@ -19,7 +19,7 @@ for os in "${targets[@]}"; do
     if [[ $os == linux ]]; then
       target=linux-x86_64-gnu
       site=lib/python3.10/site-packages
-      platform=x86_64-manylinux_2_28
+      platform=x86_64-manylinux_2_34
     else
       target=windows-x86_64-none
       site=Lib/site-packages

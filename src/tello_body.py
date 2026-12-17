@@ -168,7 +168,7 @@ def visuals(index, color, arms):
                                                 (.017,.0021,.0022,"prop")]:
             part("cylinder",f'pos="{pivot} {height}" size="{radius} {half}"',material)
         for name,height in (("guard",.016),("brace",-.0014)):
-            part("mesh",f'mesh="{name}" pos="{pivot} {height}" euler="0 0 {math.degrees(angle)}"')
+            part("mesh",f'name="visual_{name}{index}_{rotor}" mesh="{name}" pos="{pivot} {height}" euler="0 0 {math.degrees(angle)}"')
         for offset in (-.65,.65):
             part("mesh",f'mesh="support" pos="{pivot} 0" euler="0 0 {math.degrees(angle+offset)}"')
         strut((east,north,-.002),(east+.018*math.cos(angle),

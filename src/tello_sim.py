@@ -17,6 +17,8 @@ import numpy as np
 import tello_settings as settings
 import tello_launch as launcher
 import tello_vision as vision
+from tello_dynamics import AIRFLOW, PACKS
+import lab_config
 import tello_collision
 from tello_body import assets, catalog, visuals
 from tello_dynamics import MASS, RADIUS, RESERVE, Airframe, ranges
@@ -50,17 +52,28 @@ def pad_texture():
     return PAD_IMAGE.read_bytes()
 
 
-def scene(starts):
+def scene(starts,c=None):
     meshes, files = assets()
+    tiles,base=lab_config.floor(c)
+    if c:
+        tiles+='<texture name="bare" type="2d" builtin="flat" rgb1=".18 .22 .27" width="64" height="64"/><texture name="checks" type="2d" builtin="checker" rgb1=".18 .22 .27" rgb2=".23 .27 .32" width="256" height="256"/>'
+    slab,grid=("bare","checks") if c else ("print","print")
     files["pad.png"] = pad_texture()
     bodies = []
     motors = []
     for index, ((east,north),color) in enumerate(zip(starts,COLORS),1):
+        hw=c["hardware"][color] if c else {}
+        paint=hw.get("paint",color) if c and c["skin"] else color
+        if paint not in ("BLUE","BLACK","RED","YELLOW","GREEN"):paint=color
         heading = np.degrees(np.arctan2(-north,-east)) if east or north else 0
+        mass=hw.get("mass_g",87)*.001
+        mass+={"Standard":-.007,"TT":.009}.get(hw.get("model"),0)
+        com="0 0 0" if not c else f"{hw['trim_x_mm']*.001+.00012*np.sin(index)} {hw['trim_y_mm']*.001+.00012*np.cos(index)} 0"
+        if c:heading+=c.get("yaw_error",[0]*5)[index-1]
         bodies.append(f"""
         <body name="Tello{index}" euler="0 0 {heading}" pos="{east/100} {north/100} .022">
           <freejoint/>
-          <inertial mass="{MASS}" pos="0 0 0" diaginertia=".00009 .00010 .00016"/>
+          <inertial mass="{mass}" pos="{com}" diaginertia="{.00009*mass/MASS} {.0001*mass/MASS} {.00016*mass/MASS}"/>
           <geom type="box" size=".035 .019 .012" rgba="0 0 0 0"/>
           <geom type="ellipsoid" pos="0 0 .01" size=".036 .021 .009" rgba="0 0 0 0"/>
           <geom type="box" pos="-.012 0 .018" size=".005 .014 .002" rgba="0 0 0 0"/>
@@ -68,9 +81,10 @@ def scene(starts):
           <camera name="front{index}" pos=".042 0 0" xyaxes="0 -1 0 0 0 1" fovy="{vision.FRONT_VFOV}" resolution="1280 720"/>
           <camera name="down{index}" pos="{' '.join(map(str,vision.MOUNT))}" xyaxes="0 -1 0 1 0 0"
                   fovy="{vision.vfov(vision.DEFAULT_HFOV)}" resolution="320 240"/>
-          {visuals(index,color,ARMS)}
+          {visuals(index,paint,ARMS)}
         """)
         for rotor,(side,end) in enumerate(ARMS):
+            if c:bodies.append(lab_config.guards(index,rotor,side,end))
             name = f"motor{index}_{rotor}"
             spin = .008 if rotor in (0,3) else -.008
             bodies.append(f"""
@@ -83,13 +97,14 @@ def scene(starts):
         bodies.append("</body>")
     return mj.MjModel.from_xml_string(f"""
     <mujoco model="Tello EDU formation lab">
-      <option timestep=".002"/>
-      <visual><headlight ambient=".27 .27 .29" diffuse=".14 .14 .14" specular=".08 .08 .08"/></visual>
+      <option timestep="{1/c['physics_hz'] if c else .002}"/>
+      <visual><global offwidth="1280" offheight="720"/><headlight ambient=".27 .27 .29" diffuse=".14 .14 .14" specular=".08 .08 .08"/></visual>
       <asset>
         {meshes}
+        {tiles}
         <texture name="print" type="2d" file="pad.png"/>
-        <material name="Slate" texture="print" rgba=".85 .85 .85 1" specular=".03"/>
-        <material name="Grid" texture="print" rgba=".85 .85 .85 1" specular=".03"/>
+        <material name="Slate" texture="{slab}" rgba=".85 .85 .85 1" specular=".03"/>
+        <material name="Grid" texture="{grid}" texrepeat="{'3 3' if c else '1 1'}" rgba=".85 .85 .85 1" specular=".03"/>
         <material name="Original" texture="print" rgba=".74 .74 .74 1" specular=".025"/>
         <mesh name="artwork" scale="{PAD_SIDE} {PAD_SIDE} 1"
           vertex="-.5 -.5 0  .5 -.5 0  .5 .5 0  -.5 .5 0  0 0 -.001"
@@ -100,9 +115,10 @@ def scene(starts):
         <light name="ceiling" pos="-.45 .4 3.2" dir=".12 -.1 -1" cutoff="54" exponent="1" attenuation="1 0 .015" castshadow="true"/>
         <light name="daylight" pos="3 1.5 3" dir="-1 -.38 -1" directional="true" castshadow="true"/>
         <light pos="1 0 0" dir="-.5 0 1" directional="true" castshadow="false" diffuse=".46 .45 .43" specular=".12 .12 .12"/>
-        <geom group="3" type="plane" size="4 4 .1" rgba=".07 .10 .14 1"/>
+        <geom group="3" type="plane" size="4 4 .1" {base}/>
         <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .01" pos="0 0 -.009" rgba=".06 .06 .06 1"/>
         <geom group="3" name="pad_surface" type="mesh" mesh="artwork" pos="0 0 .002" material="Original" contype="0" conaffinity="0"/>
+        {lab_config.geometry(c)}
         {''.join(bodies)}
       </worldbody>
       <actuator>{''.join(motors)}</actuator>
@@ -118,7 +134,14 @@ class SimFlight:
         self.colors = COLORS
         shades = {"BLUE":55,"RED":88,"GREEN":155,"BLACK":25,"YELLOW":210}
         self.shades = [shades[c.removesuffix("-NEW")] for c in COLORS]
-        self.model = scene(getattr(args, "starts", PARK_X_CM))
+        self.config=getattr(args,"config",None)
+        self.hw=None
+        self.model = scene(getattr(args, "starts", PARK_X_CM),self.config)
+        if self.config:
+            # Small body details share display group 5. Contact bodies stay in group 0.
+            mask=(self.model.geom_group==2)&(self.model.geom_rbound<.009)
+            self.model.geom_group[mask]=5
+        self.stride=round(.01/self.model.opt.timestep)
         self.radio = Firmware()
         self.queue_fleet_takeoff = False
         self.leader = None
@@ -147,12 +170,15 @@ class SimFlight:
         self.output = None
         self.commanded = False
         self.ticks = 0
+        self.power=np.zeros((5,4))
         self.closest = np.inf
         self.rng = np.random.default_rng(args.seed)
         self.pairs = np.triu_indices(5,1)
         self.landing = False
         self.pad = False
         self.air = Airframe(self.rng, self.target, self.model.opt.timestep)
+        self.air.airflow = getattr(args,"airflow","indoor")
+        self.air.set_pack(getattr(args,"pack","fresh"))
         self.recorder = None
         self.net = Link(self,args.seed,getattr(args,"network","normal"))
         self.radio.transport = self.net
@@ -163,12 +189,22 @@ class SimFlight:
         self.down_ids=[self.model.camera(f"down{i}").id for i in range(1,6)]
         self.configure_position(getattr(args,"position","realistic"),getattr(args,"hfov",vision.DEFAULT_HFOV))
         self.floor_ids = {self.model.geom("m12").id, 0}
+        if self.config:
+            from lab_physics import Hardware
+            self.air.advanced=True
+            self.hw=Hardware(self,self.config,args.seed)
+            self.damage.enable_guards(self.model)
+            self.floor_ids.update(self.hw.surfaces)
+            self.net.configure(self.config,args.seed)
+            self.air.airflow=self.config["airflow"]
+            self.camera.room.apply_view(self.model,self.mat,self.camera.maps[self.mat],self.print_png)
 
     def configure_position(self,mode,hfov,optics=None):
         if getattr(self,"position_mode",None)==mode and self.hfov==hfov and (optics is None or optics==self.optics):
             return
         if optics is not None:
             self.optics=optics.copy()
+        if self.hw:self.hw.pending=[None]*5;self.hw.jobs=[None]*5
         previous_mode=getattr(self,"position_mode",None)
         self.position_mode=mode
         self.hfov=hfov
@@ -187,6 +223,8 @@ class SimFlight:
 
     def initialize_pose(self,i):
         air=self.air
+        if self.hw:
+            self.hw.filters.reset(i);self.hw.pending[i]=self.hw.jobs[i]=None
         self.fix_time[i]=-np.inf
         self.mapped[i]=self.position_mode=="perfect"
         self.trackers[i].prev=None
@@ -236,18 +274,24 @@ class SimFlight:
         air=self.air
         perfect=self.position_mode=="perfect"
         air.sense(rotation,self.data.qacc.reshape(5,6)[:,:3])
+        if self.hw:self.hw.transducers(gyro)
         if perfect:
             air.rotation[:] = rotation
             air.prev_rate[:] = gyro
+        elif self.hw:self.hw.filters.predict(gyro,self.flying)
         else:
             air.predict(gyro,self.flying)
-        if self.ticks%25==0:
-            height=air.sample_height(self.xyz[:,2],ranges(self.model,self.data,self.xyz,rotation))
+        if self.ticks%(5*self.stride)==0:
+            height=air.sample_height(self.xyz[:,2],self.hw.ranges(rotation) if self.hw else ranges(self.model,self.data,self.xyz,rotation))
             if not perfect:
-                air.correct_height(height)
+                if self.hw:self.hw.filters.height()
+                else:air.correct_height(height)
         if perfect and not (self.viewer and self.viewer.vision_debug):
             return
         self.camera.record(self.data.time,self.data.cam_xpos[self.down_ids],self.data.cam_xmat[self.down_ids])
+        if self.hw:
+            for i in np.flatnonzero(self.flying):self.hw.vision(i,perfect)
+            return
         # Integer phase accumulator keeps non-divisors of 100 Hz on schedule.
         if (self.ticks//5*self.optics["camera_fps"])%100 >= self.optics["camera_fps"]:
             return
@@ -322,30 +366,48 @@ class SimFlight:
             self.notice = f"Drone {i+1} auto-land / {cause}"
             print(f"{self.data.time:.2f}s {self.notice}")
         if fw.descending.any():
+            touched=set()
             for contact in self.data.contact:
                 if self.floor_ids.intersection(contact.geom):
                     i = int(max(self.model.geom_bodyid[contact.geom])) - 1
                     if i >= 0 and fw.descending[i]:
+                        if self.hw:
+                            touched.add(i)
+                            if self.hw.touch[i]<.05:continue
                         self.flying[i] = False
                         fw.descending[i] = False
                         self.target[i] = self.air.position[i]
                         fw.ack[i] = "landed"
                         if fw.reason[i]:
                             print(f"{self.data.time:.2f}s drone {i+1} landed / {fw.reason[i]}")
+            if self.hw:
+                for j in range(5):self.hw.touch[j]=self.hw.touch[j]+.01 if j in touched else 0.
             if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
-                raise Finished
+                if not getattr(self,"sdk_replies",None):raise Finished
 
     def control(self):
         self.safety()
         rotation = self.data.xmat[1:].reshape(5,3,3)
         self.net.step()
-        if self.recorder and self.ticks%50==0:
+        if getattr(self,"sdk_replies",None):
+            pending=[]
+            for req,reply in self.sdk_replies:
+                if req.result:reply(req.result)
+                else:pending.append((req,reply))
+            self.sdk_replies=pending
+        if self.recorder and self.ticks%(10*self.stride)==0:
             self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation,gyro)
         request = (self.target-self.air.position)*1.65
         request *= np.minimum(1,self.speed/np.maximum(.001,np.linalg.norm(request,axis=1,keepdims=True)))
         acceleration = np.clip(4*(request-self.air.velocity),[-1.,-1.,-1.6],[1.,1.,1.6])
+        if self.hw:
+            # Integrate velocity error for hover thrust trim, with anti-windup.
+            h=self.hw
+            h.trim[~self.flying]=0
+            h.trim[self.flying]=np.clip(h.trim[self.flying]+.035*(request-self.air.velocity)[self.flying,2],-1.5,1.5)
+            acceleration[:,2]+=h.trim
         acceleration[:,2] += 9.81
         local = np.einsum("nji,nj->ni",self.air.rotation,acceleration)
         yaw = self.air.yaw
@@ -359,14 +421,18 @@ class SimFlight:
         self.power[~self.flying] = 0
         self.damage.apply(self.power,self.data.time)
         self.data.xfrc_applied[1:,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl)
+        if self.hw:
+            self.data.xfrc_applied[1:,3:] = self.air.wake_torque
+            self.hw.effects(rotation)
         minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
         self.closest = min(self.closest,minimum)
 
     def sleep(self, seconds):
         for tick in range(round(seconds/self.model.opt.timestep)):
-            if self.ticks%5==0:
+            if self.ticks%self.stride==0:
                 self.control()
-            self.data.ctrl[:] += self.air.response*(self.power.ravel()-self.data.ctrl)
+            if self.hw:self.hw.motor_step()
+            else:self.data.ctrl[:] += self.air.response*(self.power.ravel()-self.data.ctrl)
             mj.mj_step(self.model,self.data)
             self.damage.contacts(self.model,self.data)
             if self.damage.damaged.any():
@@ -376,11 +442,13 @@ class SimFlight:
                 self.air.position[:]=self.xyz
                 self.air.velocity[:]=self.rates[:,:3]
             self.ticks += 1
+            if self.config and self.data.time>self.config.get("time_limit",float("inf")) and not self.landing:
+                self.incomplete=True;raise Finished
             if self.fall_until is not None and self.data.time >= self.fall_until:
                 self.fall_until = None
                 if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
                     raise Finished
-            if self.viewer and self.ticks%10==0:
+            if self.viewer and self.ticks%(2*self.stride)==0:
                 self.viewer.sync()
                 if self.viewer.stop and not self.landing:
                     raise Finished
@@ -617,6 +685,18 @@ def main():
     parser.add_argument("--position",choices=("perfect","realistic"))
     parser.add_argument("--down-hfov",type=float,dest="hfov")
     parser.add_argument("--camera-fps",type=int,choices=range(5,31),metavar="5..30")
+    parser.add_argument("--randomize",action="store_true")
+    parser.add_argument("--offset-cm",type=float,default=5.)
+    parser.add_argument("--angle-deg",type=float,default=10.)
+    parser.add_argument("--min-health",type=float,default=.75)
+    parser.add_argument("--variation",type=float,default=.03)
+    parser.add_argument("--trace",type=Path)
+    parser.add_argument("--classic",action="store_true",help="Use the compact GLFW viewer")
+    parser.add_argument("--lab",action="store_true",help="PySide6 flight lab")
+    parser.add_argument("--enhanced",action="store_true",help="Hardware, environment and filter models")
+    parser.add_argument("--profile",type=Path)
+    parser.add_argument("--airflow",choices=AIRFLOW,default="indoor")
+    parser.add_argument("--pack",choices=PACKS,default="fresh")
     parser.add_argument("--network",choices=PROFILES,default="normal")
     parser.add_argument("--record",action="store_true",help="Log poses, command history and telemetry")
     parser.add_argument("--trials",type=int,default=1,help="Headless consecutive seeds")
@@ -635,6 +715,19 @@ def main():
     if not 35<=args.hfov<=115:
         parser.error("Downward horizontal FOV must be 35 to 115 degrees")
     args.control = args.control or layout["control"]
+    if args.randomize and (not args.headless or not 0<=args.offset_cm<=50 or not 0<=args.angle_deg<=180 or not .45<=args.min_health<=1 or not 0<=args.variation<=.2):parser.error("Use headless trials and valid randomization ranges")
+    if not (args.headless or args.classic or args.replay or args.close_up or args.underside or args.paused):args.lab=True
+    if args.lab or args.enhanced or args.profile or args.randomize or args.trace:
+        path=args.profile or lab_config.CONFIG
+        c=args.config=lab_config.load(path if path.exists() or args.profile else None,COLORS)
+        if args.trace:c["trace"]=str(args.trace)
+        if c.get("trace") and not Path(c["trace"]).is_file():
+            if args.trace:parser.error("Channel trace does not exist")
+            c.pop("trace");print("Missing channel trace. Using the selected radio profile.")
+        if not any(x.startswith("--position") for x in sys.argv):args.position="perfect" if c["profile"]=="Perfect" else "realistic"
+        if not any(x.startswith("--network") for x in sys.argv):args.network=c["network"]
+        if any(x.startswith("--airflow") for x in sys.argv):c["airflow"]=args.airflow
+        args.optics.update(camera_fps=args.camera_fps or c["camera_fps"],overhead=c["overhead"],window=c["window"])
     flight.random.seed(args.seed)
     if args.cycles<0 or (args.headless and not args.cycles):
         parser.error("Headless runs require a positive cycle count")
@@ -653,13 +746,18 @@ def main():
             research.replay(args.replay,SimFlight(None,args))
             return
         base=args.seed
-        batch=research.folder("batch") if args.trials>1 else None
+        import lab_study
+        base_config=getattr(args,"config",None)
+        starts=args.starts
+        batch=research.folder("batch") if args.trials>1 or args.randomize else None
+        if args.randomize:args.record=True
         if batch:
             print("Batch",batch)
         for trial in range(args.trials):
             args.seed=base+trial
             flight.random.seed(args.seed)
             args.output_dir=None
+            if args.randomize:lab_study.randomized(args,base_config,starts)
             if batch:
                 args.output_dir=batch/f"seed-{args.seed}"
                 args.output_dir.mkdir()
@@ -667,9 +765,14 @@ def main():
             if batch:
                 with (batch/"summary.jsonl").open("a",encoding="utf-8") as f:
                     f.write(json.dumps(args.summary)+"\n")
+                if base_config:lab_study.report(batch)
         return
+    if args.lab:
+        from lab_ui import desktop
+        return desktop(flight,args,names,run)
     from tello_window import Window
     window = Window(names,first or "idle",args.cycles,args.control)
+    window.launch_args=args
     window.record=args.record
     window.network=args.network
     window.optics=args.optics
@@ -759,7 +862,7 @@ def run(flight,args,name,window):
     sim.viewer = window
     if window:
         window.attach(sim)
-        if name=="idle" and not sim.flying.any():
+        if name=="idle" and not sim.flying.any() and not sim.net.busy:
             window.status = "Select a routine, M or P"
             return
         if args.paused:
@@ -772,7 +875,11 @@ def run(flight,args,name,window):
         if window:
             window.latest=directory
     try:
+        sim.incomplete=False
         execute_routine(flight,sim,name,control,argv,args,window,plan_for)
+    except BaseException:
+        sim.incomplete=True
+        raise
     finally:
         if sim.recorder:
             recorder=sim.recorder
@@ -809,6 +916,7 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
     except (ValueError,OSError,SyntaxError,SystemExit,ImportError,TypeError,AttributeError) as error:
         if not window or (isinstance(error,SystemExit) and not error.code):
             raise
+        sim.incomplete=True
         print("Launch failed",error)
         if sim.flying.any() and not sim.landing and not sim.switching():
             sim.land()
@@ -818,6 +926,7 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
         if sim.flying.any() and not sim.landing and not sim.switching():
             sim.land()
     if sim.switching():
+        sim.incomplete=True
         return
     if sim.flying.any() and not sim.landing:
         sim.land()

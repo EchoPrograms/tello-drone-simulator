@@ -48,6 +48,7 @@ class Recorder:
             mat=sim.mat,
             start=self.start,
         )
+        self.channel = self.writer("channel.csv", ["t_s", "drone", "kind", "delay"])
         self.commands = self.writer(
             "commands.csv", ["t_s", "drone", "id", "event", "command", "detail"]
         )
@@ -63,6 +64,11 @@ class Recorder:
         self.frames = self.files.enter_context(
             (path / "frames.jsonl").open("w", encoding="utf-8")
         )
+        self.study = None
+        if sim.hw:
+            from lab_study import Study
+
+            self.study = Study(self, sim)
         self.write_meta()
         print("Recording", path)
 
@@ -83,6 +89,8 @@ class Recorder:
     def event(self, item):
         self.commands.writerow(item)
         t, i, _, event, name, detail = item
+        if self.study and event == "auto-land":
+            self.study.events.append(item)
         if event == "timeout":
             self.timeouts += 1
         if event == "ack":
@@ -154,7 +162,11 @@ class Recorder:
             )
             + "\n"
         )
+        if self.study:
+            self.study.capture(s, self.frame_count)
         self.frame_count += 1
+        if self.frame_count % 20 == 0:
+            self.frames.flush()
 
     def close(self, s):
         try:
@@ -168,6 +180,8 @@ class Recorder:
                 first_hover=self.takeoffs,
                 damaged=(np.flatnonzero(s.damage.damaged) + 1).tolist(),
             )
+            if self.study:
+                self.meta.update(self.study.finish(s, self))
             self.write_meta()
         finally:
             self.files.close()

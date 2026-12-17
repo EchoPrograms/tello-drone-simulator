@@ -4,6 +4,8 @@ import numpy as np
 import cv2
 import mujoco as mj
 
+AIRFLOW = ("indoor", "draft", "fan", "ac", "window")
+PACKS = ("fresh", "worn", "mixed")
 MASS = 0.087
 RADIUS = 0.0381
 CONTROL_DT = 0.01
@@ -53,6 +55,24 @@ class Airframe:
         self.accel_bias = np.zeros((5, 3))
         self.missed = 0
         self.wind = np.zeros(3)
+        self.airflow = "indoor"
+        self.pack = "fresh"
+        self.new_capacity = self.capacity.copy()
+        self.pressure_offset = 0.0
+        self.pressure_rng = np.random.default_rng(rng.bit_generator.jumped())
+        self.elapsed = 0.0
+        self.local_wind = np.zeros((5, 3))
+        self.wake = np.zeros(5)
+        self.wake_torque = np.zeros((5, 3))
+
+    def set_pack(self, profile):
+        # State of health, separate from remaining charge.
+        health = {"fresh": 1.0, "worn": 0.78, "mixed": np.linspace(1.0, 0.78, 5)}[
+            profile
+        ]
+        self.pack = profile
+        self.capacity = self.new_capacity * health
+        self.resistance = 0.035 / self.new_capacity * (1 + 3 * (1 - health))
 
     def navigate(self, rates):
         noise = self.rng.standard_normal
@@ -108,7 +128,15 @@ class Airframe:
             ),
             -1,
         )
-        self.barometer = height + self.bias[:, 3] + 0.016 * noise(5)
+        # Shared room pressure variation, 30 s correlation time at 20 Hz.
+        if getattr(self, "advanced", False):
+            self.pressure_offset += (
+                -0.00167 * self.pressure_offset
+                + 0.002 * self.pressure_rng.standard_normal()
+            )
+        self.barometer = (
+            height + self.pressure_offset + self.bias[:, 3] + 0.016 * noise(5)
+        )
         # A close object below can shorten the beam without an altitude change.
         vertical = (self.range_cm / 100 + TOF_OFFSET) * self.rotation[:, 2, 2] + 0.002
         self.tof_used = (
@@ -138,7 +166,31 @@ class Airframe:
     def forces(self, xyz, rates, rotation, ctrl):
         self.wind += -0.009 * self.wind + self.rng.normal(0, [0.026, 0.026, 0.008])
         self.airspeed += -0.045 * self.airspeed + self.rng.normal(0, 0.045, (5, 3))
-        relative = self.wind + self.airspeed - rates[:, :3]
+        self.elapsed += CONTROL_DT
+        self.local_wind[:] = self.wind + self.airspeed
+        if self.airflow == "draft":
+            self.local_wind[:, 0] += 0.75 + 0.35 * np.sin(
+                self.elapsed * 1.4 + xyz[:, 1]
+            )
+        elif self.airflow == "fan":
+            # Oscillating jet from x=-2 at 1 m height.
+            distance = np.maximum(0, xyz[:, 0] + 2)
+            center = 0.42 * distance * np.sin(1.1 * self.elapsed)
+            radius = 0.24 + 0.16 * distance
+            radius2 = (xyz[:, 1] - center) ** 2 + (xyz[:, 2] - 1) ** 2
+            self.local_wind[:, 0] += (
+                (xyz[:, 0] >= -2)
+                * 3.2
+                * np.exp(-0.5 * radius2 / radius**2)
+                / (1 + 0.24 * distance)
+            )
+        if self.airflow == "ac":
+            self.local_wind[:, 2] -= 1.3 * np.exp(
+                -np.sum((xyz[:, :2] - 0.6) ** 2, axis=1)
+            )
+        if self.airflow == "window":
+            self.local_wind[:, 0] -= 1.1 + 0.45 * np.cos(self.elapsed * 2)
+        relative = self.local_wind - rates[:, :3]
         thrust = ctrl.reshape(5, 4).sum(axis=1)
         drag = (
             0.014 * thrust[:, None]
@@ -148,9 +200,20 @@ class Airframe:
         width = 0.085 + 0.12 * np.maximum(0, gap[:, :, 2])
         overlap = np.exp(-np.sum(gap[:, :, :2] ** 2, axis=2) / (2 * width**2))
         wake = overlap * (gap[:, :, 2] > 0.05) * (0.085 / width) ** 2
-        drag[:, 2] -= 0.19 * (wake @ thrust)
+        down = 0.19 * wake * thrust[None, :]
+        self.wake[:] = down.sum(axis=1)
+        drag[:, 2] -= self.wake
+        # Off-centre wash loads the nearer side of the rotor disk more.
+        lever = 0.04 * np.tanh(gap[:, :, :2] / width[:, :, None])
+        moment = np.einsum("ij,ijk->ik", down, lever)
+        self.wake_torque[:, 0] = -moment[:, 1]
+        self.wake_torque[:, 1] = moment[:, 0]
         boost = 0.12 * np.exp(-np.maximum(0, xyz[:, 2]) / RADIUS)
-        return drag + rotation[:, :, 2] * (boost * thrust)[:, None]
+        return (
+            drag
+            + rotation[:, :, 2]
+            * (boost * thrust * getattr(self, "surface", 1.0))[:, None]
+        )
 
     def motors(self, demand, ctrl):
         load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)

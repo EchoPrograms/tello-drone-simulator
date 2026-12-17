@@ -10,3 +10,8 @@ importlib-resources==7.1.0
 typing-extensions==4.16.0
 zipp==4.1.2
 websockets==16.1.1
+PySide6-Essentials==6.8.3
+rosbags==0.10.11
+lz4==4.4.5
+ruamel.yaml==0.19.1
+zstandard==0.25.0

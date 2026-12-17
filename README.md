@@ -23,6 +23,169 @@ Layouts and logs stay in sim-runs beside the launcher.
 
 See [BUILD.md](BUILD.md) for Linux and Windows builds and tests.
 
+## Tello Lab workstation
+
+A normal graphical launch opens the PySide6 workstation. Use `--classic` for
+the compact GLFW controls documented further down. The two viewers share
+routine layouts. Bare `--headless` retains the baseline flight model. Use
+`--enhanced --headless` for the Lab hardware, environment and navigation models.
+The Lab requires the new Qt runtime even if you already have version 1.1.
+
+### First flight
+
+1. Select Column, choose Centralized or Decentralized, check Record flights
+   and press Run. The checkbox takes effect on the next routine. A zero cycle
+   count repeats the cruise. Only centralized Echelon accepts fleets of 2–4
+   in the companion planner. Five bodies remain in the physical world.
+2. Click an aircraft or Fleet row to inspect it. Double-click in the viewport
+   to follow. Drag to orbit, scroll to zoom, or use the view selector to switch
+   to a top-down map or the selected drone's front camera. Home restores the
+   camera. Reset returns the aircraft to their launch state.
+3. Open Overlays to choose actual and estimated trails, the dashed commanded
+   path, velocity, acceleration, a 95% horizontal uncertainty ellipse, range
+   beam, downward field of view, flow, thrust, wake, radio and spacing.
+   A warning means the closest body centers are less than 40 cm apart.
+   Diagnostic truth is separate from the estimator. A dashed path joins
+   sampled targets and does not imply the planner interpolated those segments.
+4. Open Vision for five independent camera selectors and the map. Front video
+   consumes shared simulated bandwidth while displayed. Detection marks
+   saturated color regions using OpenCV. It does not classify objects.
+   Choose Telemetry to compare aircraft. Network shows the selected aircraft's
+   recent messages. Events covers the fleet. Performance shows viewer FPS,
+   simulated time per wall second, processing load and camera timing.
+5. Press L to land. Open Review or F10 for the last Lab recording.
+   Scrub, step, reverse, adjust speed, jump to command events, compare another
+   flight or export review.mp4. Enable Record video in Settings before a
+   recording to store downward JPEG frames at the recording cadence. Front
+   views in replay are rendered from poses. Legacy recordings still use
+   `--replay DIRECTORY` with the classic viewer.
+
+### Flying and editing
+
+M enters or leaves manual mode. T toggles takeoff and landing on the selected
+aircraft. Use WASD to translate, Q/E for yaw and Up/Down for height. A GLFW
+gamepad on slot one with a standard Xbox or PlayStation mapping uses the
+right stick for translation and the left for height and yaw. Set sensitivity
+and dead zone in Settings. P opens placement and pauses active physics.
+Drag a drone to move, right-drag to rotate. The angle is in degrees.
+Placement retains the launch mat limits and 40 cm clearance check.
+
+F2 opens searchable settings. Applying a profile or room resets flight.
+F3 changes positioning, F4 opens Fleet, F5 drops or restores the selected
+link, F6 toggles leader monitoring and F8 cycles radio presets. B changes
+the physical mat image. G toggles estimates, V shows all cameras and X
+cycles the inspector feed. F9 toggles recording for subsequent flights.
+F11 toggles the presentation view. Environment contains shortcut bindings.
+View switches between light and dark palettes. Use Routines to discover
+repository scripts, edit arguments, reorder, restore defaults or import and
+export layouts. Simple literal argparse declarations generate controls.
+Check generated arguments before use. Only supported offline interfaces run.
+Source changes appear in Console. Restart for changes to imported modules.
+
+### Models and profiles
+
+The Lab saves settings and hardware in sim-runs/lab.json, UI preferences in
+workspace.json and script layouts in layout.json. File imports and exports
+profiles. The five defaults are illustrative, assigned by catalog color.
+The Standard and TT settings apply approximate mass differences to the EDU
+body. No DJI firmware is used. Motor RPM, thrust and braking, center of mass,
+temperature, battery health, cycle aging, wear, wind and surface forces are
+engineering approximations. Collision contacts can bend blades, crush guards
+or jam motors. Guard damage changes visible shape and thrust, with fixed
+contact geometry. Landing requires sustained contact. Worn packs can reach
+reserve earlier than the nominal fresh 7–8 minute flight.
+
+Realistic begins in a local frame with unknown horizontal position and yaw.
+An error-state filter propagates position, velocity, attitude and sensor
+biases. It accepts gated pressure, multi-ray range, optical flow, M12 position
+and visual yaw updates. Confidence describes the filter model. It is not a
+guarantee of accuracy. Perfect uses physical navigation state. Custom uses
+the editable parameters. Measured uses selected log fits. The simulator
+still knows contact, damage and charge for physical and safety logic.
+
+Room editor supports built-in layouts and custom metric dimensions. Select
+an object type and click to add, drag to move or right-click to delete.
+Edit the selected object's coordinates and size below the plan, then Update.
+Additional mats reuse the same print and lack independent global IDs.
+The downward view approximates objects with projected top faces and shadows.
+Front cameras use MuJoCo rendering, JPEG compression, frame blending and a
+delay queue. Lens, rolling shutter, lighting and infrared effects are
+synthetic. Use Fast for lower resolution and reduced geometry, Fine for
+full detail and shadows. Physics and OpenCV workers run separately from Qt.
+Image delivery waits for the corresponding observation at its simulation
+timestamp so a slower computer can reduce the real-time factor.
+
+### Experiments and recovery
+
+Research → Experiments runs a separate headless process. Choose the seed,
+number of trials and perturbation ranges. Progress appears in Console.
+Report files contain per-trial results, command failures, damaged aircraft,
+airborne spacing, acquisition fraction, mapped error, reserve use and
+duration. Success requires command completion without timeouts, rejections,
+damage or unexpected landing. Inspect separation separately. Collision
+counts reflect damage. Confidence intervals use Wilson intervals for binary
+outcomes and approximate normal intervals for other means. Use independent
+trials and sufficient samples before interpreting rates.
+
+    ./tello-sim column --headless --enhanced --control centralized --record
+    ./tello-sim column --headless --randomize --trials 10 --seed 42 --offset-cm 5 --angle-deg 10 --min-health .75 --variation .03
+    ./tello-sim column --headless --profile sim-runs/lab.json --trace sim-runs/FLIGHT/channel.csv
+
+Each Lab recording adds profile.json, metrics.csv, instruments.jsonl,
+channel.csv and a Git revision manifest with Python source hashes. A trace
+reuses delays and drops by drone and packet type in sequence, then falls
+back to the selected channel. Watch and run regression repeats the configured
+batch when Python files or HEAD change while Lab is open. Review changes
+before enabling this on a trusted checkout. Subsequent reports include
+regression.json for consecutive batches in this session. Compare reports
+also accepts two existing report.json files.
+
+Fit selected aircraft reads a physical telemetry CSV with t_s, bat, h, yaw,
+vgx and vgy. It estimates signed turn rates, capacity if enough battery was
+consumed and response delay when response_ms is available. Acceleration,
+braking, climb, descent and low-speed drift are diagnostics. They do not
+identify every motor, lens or environment parameter. Open a new simulated
+recording and choose Validate with held-out CSV to compare another flight.
+Use matching maneuvers. A log hash check prevents reuse of the fitting file.
+
+Ctrl+S writes a local flight snapshot including MuJoCo integration state,
+sensor history, estimator covariance, random generators and queued messages.
+Restore from File while idle with the same profile. This continues physical
+state and outstanding commands. The external Python call stack, live client
+connections and video encoder are outside the snapshot. Interrupted recorded
+runs retain flushed data. Open the directory in Review to read complete
+frames. Save snapshots separately before long experiments.
+
+### Local integrations
+
+Enable Read-only web dashboard or Loopback SDK from Research. On Linux run
+the following from the extracted Linux folder in another terminal to relay
+the selected services across Bubblewrap's network namespace. Omit --sdk
+for a read-only relay. Windows uses loopback directly.
+
+    runtime/bin/python3.10 src/lab_bridge.py --sdk
+
+Open http://127.0.0.1:18760 for the fleet or /state for JSON. Local programs
+can send commands to UDP 127.0.0.1 ports 18889–18893 in aircraft order when
+the SDK is enabled. Supported commands include command, battery?, height?,
+mon, moff, takeoff, land, cw, ccw, axis moves and go x y z speed m12.
+This is a subset of the SDK. It does not emulate discovery, Wi-Fi association
+or hardware video sockets. Use trusted local clients only.
+
+For Python experiments with the packaged dependencies set TELLO_REPO and
+add src to PYTHONPATH. Import Experiment from lab_interfaces. Call
+experiment.send(1, "takeoff"), experiment.step(0.2) and
+experiment.send(1, "land") on an Experiment instance. Use only simulation
+inputs. Under a separately sourced ROS 2 installation, run
+`python3 src/lab_ros.py` to publish the read-only JSON feed in std_msgs/String
+on /tello_lab/fleet and /tello_lab/drone_1 through drone_5. Research can
+also export a ROS 2 bag from a Lab recording without a ROS installation.
+
+## Classic viewer reference
+
+The controls and baseline measurements below describe `./tello-sim --classic`.
+Use that flag with the graphical examples to follow them exactly.
+
 ## Examples
 
 - `./tello-sim --repo /path/to/drone-swarm-research --headless column` configures the first run without a window.

@@ -342,6 +342,7 @@ class Tracker:
             return None
         self.accepted = {p.queryIdx for p, ok in zip(pairs, inliers.ravel()) if ok}
         self.matches = count
+        self.heading_delta=math.atan2(fit[1,0],fit[0,0])
         return fit[:, 2]
 
     def refine_patch(self, image, transform, estimate, texture):

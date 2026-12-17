@@ -14,6 +14,7 @@ from tello_launch import aircraft
 
 class Bench:
     def __init__(self, sim):
+        self.owner=threading.current_thread()
         self.sim = sim
         self.sim.single = True
         self.index = 0
@@ -25,7 +26,7 @@ class Bench:
         return self.sim.data.time
 
     def sleep(self, seconds):
-        if threading.current_thread() is threading.main_thread():
+        if threading.current_thread() is self.owner:
             self.sim.sleep(seconds)
         else:
             until = self.time()+seconds

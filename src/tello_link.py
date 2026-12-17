@@ -79,7 +79,41 @@ class Link:
         self.yaw_rate = np.zeros(5)
         self.history = deque(maxlen=512)
         self.dropped = self.timeouts = 0
+        self.lab = None
         self.pending_ping = np.zeros(5, bool)
+
+    def configure(self, c, seed):
+        self.lab = c
+        self.clock = np.random.default_rng(seed + 88).normal(1, 0.00012, 5)
+        self.next_state = np.zeros(5)
+        self.rssi = np.full(5, -42.0)
+        self.latency = np.zeros(5)
+        self.command_ms = np.full(5, np.nan)
+        self.available = 0.0
+        self.trace = {}
+        self.video = 0
+        self.lost = np.zeros(5, int)
+        self.indices = {}
+        if c.get("trace"):
+            import csv
+
+            with open(c["trace"]) as fp:
+                for row in csv.DictReader(fp):
+                    self.trace.setdefault(
+                        (int(row["drone"]) - 1, row["kind"]), deque()
+                    ).append(float(row["delay"]))
+
+    def channel(self, i, kind, delay):
+        key = (i, kind)
+        if self.trace.get(key):
+            delay = self.trace[key].popleft()
+        if self.sim.recorder:
+            self.sim.recorder.channel.writerow([self.now, i + 1, kind, delay])
+        if delay < 0:
+            self.lost[i] += 1
+        else:
+            self.latency[i] = delay * 1000
+        return delay
 
     @property
     def now(self):
@@ -105,6 +139,10 @@ class Link:
     def submit(self, i, name, *payload):
         self.serial += 1
         req = Request(self.serial, i, name, payload)
+        if self.lab and len(self.queues[i]) >= self.lab["buffer"]:
+            req.result = "error buffer full"
+            self.log(i, "ack", req, req.result)
+            return req
         self.queues[i].append(req)
         self.log(i, "queued", req, payload)
         return req
@@ -128,7 +166,9 @@ class Link:
     def send(self, i, kind, data):
         low, high, loss, _ = PROFILES[self.profile]
         burst = self.now < self.burst_until
-        if not self.sim.radio.link[i] or self.rng.random() < loss * (5 if burst else 1):
+        if not self.lab and (
+            not self.sim.radio.link[i] or self.rng.random() < loss * (5 if burst else 1)
+        ):
             self.drop(i, kind, data)
             return
         delay = self.rng.uniform(low, high)
@@ -136,6 +176,22 @@ class Link:
             delay += self.rng.uniform(0.08, 0.32)
         # A shared transmission backlog couples simultaneous fleet commands.
         delay += min(0.08, 0.002 * len(self.packets))
+        if self.lab:
+            self.available = (
+                max(self.available, self.now)
+                + (0.0016 if kind == "state" else 0.0008) / self.lab["bandwidth"]
+            )
+            delay += self.available - self.now
+            if kind == "command":
+                delay += self.sim.hw.h[i]["response_ms"] * 0.001
+            weak = max(0, -self.rssi[i] - 68)
+            delay += weak * 0.002
+            if self.rng.random() < loss * (5 if burst else 1) + weak * 0.018:
+                delay = -1
+            delay = self.channel(i, kind, delay)
+            if delay < 0 or not self.sim.radio.link[i]:
+                self.drop(i, kind, data)
+                return
         self.order += 1
         heappush(self.packets, (self.now + delay, self.order, i, kind, data))
 
@@ -171,7 +227,9 @@ class Link:
             self.log(i, "late command", req)
             return
         name = req.name
-        self.log(i, "received", req)
+        if self.lab:
+            self.command_ms[i] = (self.now - req.sent) * 1000
+        self.log(i, "received", req, req.payload if self.lab else "")
         if not s.radio.receive(i, self.now, name):
             return self.reply(req, "error landing")
         if name == "takeoff":
@@ -240,7 +298,11 @@ class Link:
         i = req.drone
         left = req.remaining
         accel = math.radians(180)
-        maximum = math.radians(60 if left < 0 else 47)
+        maximum = math.radians(
+            self.sim.hw.h[i]["yaw_right" if left < 0 else "yaw_left"]
+            if self.lab
+            else (60 if left < 0 else 47)
+        )
         speed = min(
             maximum,
             abs(self.yaw_rate[i]) + accel * 0.01,
@@ -257,11 +319,40 @@ class Link:
 
     def step(self):
         s = self.sim
-        if s.ticks % 50 == 0:
+        if self.lab:
+            for i in np.flatnonzero(self.now >= self.next_state):
+                self.next_state[i] = (
+                    self.now + self.rng.uniform(0.085, 0.115) / self.clock[i]
+                )
+                p = s.xyz[i]
+                d = np.array([0.0, -2.0, 1.3]) - p
+                blocked = 0
+                for k, center, b in s.hw.world:
+                    t = (center - b - p) / np.where(abs(d) < 1e-8, 1e-8, d)
+                    u = (center + b - p) / np.where(abs(d) < 1e-8, 1e-8, d)
+                    if max(0, np.minimum(t, u).max()) < min(1, np.maximum(t, u).min()):
+                        blocked += 1
+                self.rssi[i] = (
+                    -40
+                    - 24 * math.log10(max(1, np.linalg.norm(d)))
+                    - 10 * blocked
+                    + self.rng.normal()
+                )
+                msg = state(s, i)
+                msg["clock"] = self.now * self.clock[i]
+                self.send(i, "state", msg)
+            if self.video:
+                self.available = (
+                    max(self.now, self.available)
+                    + self.video * 8e-6 / self.lab["bandwidth"]
+                )
+                self.video = 0
+        if s.ticks % (10 * s.stride) == 0:
             if self.rng.random() < PROFILES[self.profile][3]:
                 self.burst_until = self.now + self.rng.uniform(0.2, 0.9)
-            for i in range(5):
-                self.send(i, "state", state(s, i))
+            if not self.lab:
+                for i in range(5):
+                    self.send(i, "state", state(s, i))
         while self.packets and self.packets[0][0] <= self.now:
             _, _, i, kind, data = heappop(self.packets)
             self.deliver(i, kind, data)
