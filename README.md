@@ -78,7 +78,11 @@ Placement retains the launch mat limits and 40 cm clearance check.
 F2 opens searchable settings. Applying a profile or room resets flight.
 F3 changes positioning, F4 opens Fleet, F5 drops or restores the selected
 link, F6 toggles leader monitoring and F8 cycles radio presets. B changes
-the physical mat image. G toggles estimates, V shows all cameras and X
+the physical mat image. Shift+B toggles Environment → Light background.
+This changes the surrounding floor, backdrop and map margins independently
+of the interface theme. It preserves the mat, lighting and aircraft cameras.
+Lab remembers this choice when you close the window.
+G toggles estimates, V shows all cameras and X
 cycles the inspector feed. F9 toggles recording for subsequent flights.
 F11 toggles the presentation view. Environment contains shortcut bindings.
 View switches between light and dark palettes. Use Routines to discover

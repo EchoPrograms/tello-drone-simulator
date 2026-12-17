@@ -179,6 +179,7 @@ class Render:
         self.options = mj.MjvOption()
         self.options.geomgroup[3] = 1
         self.mat = "Original"
+        self.light_background = False
         self.video = None
         self.cam = mj.MjvCamera()
         self.cam.lookat[:] = [0, 0, 0.23]
@@ -215,6 +216,32 @@ class Render:
                 * np.einsum("ijk,lk->ilj", d.xmat[1:].reshape(5, 3, 3), inward)
             ).reshape(20, 3)
 
+    def lighten(self, scene, camera):
+        # Only modify the detached observer scene. The sensor renderer,
+        # physical model, texture data and simulated lights remain untouched.
+        # The ground plane is separate from the opaque mat and its print.
+        for geom in scene.geoms[: scene.ngeom]:
+            if geom.type == mj.mjtGeom.mjGEOM_PLANE:
+                geom.rgba[:3] = [0.67, 0.69, 0.71]
+                geom.emission = 0.43
+                break
+        if scene.ngeom < scene.maxgeom:
+            # A camera-facing backdrop fills the otherwise black horizon.
+            depth = self.model.stat.extent * self.model.vis.map.zfar * 0.8
+            right = np.cross(camera.forward, camera.up)
+            axes = np.column_stack((right, camera.up, -camera.forward))
+            backdrop = scene.geoms[scene.ngeom]
+            mj.mjv_initGeom(
+                backdrop,
+                mj.mjtGeom.mjGEOM_BOX,
+                np.array([depth * 4, depth * 4, 0.01]),
+                camera.pos + depth * camera.forward,
+                axes.ravel(),
+                np.array([0.48, 0.49, 0.50, 1], np.float32),
+            )
+            backdrop.emission = 1
+            scene.ngeom += 1
+
     def view(self, f):
         self.options.geomgroup[5] = int(
             self.cam.distance < 2.5 or self.c["quality"] == "Fine"
@@ -223,6 +250,8 @@ class Render:
         r.update_scene(self.data, self.cam, scene_option=self.options)
         r.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = self.c["quality"] == "Fine"
         camera = mj.mjv_averageCamera(*r.scene.camera)
+        if self.light_background:
+            self.lighten(r.scene, camera)
         right = np.cross(camera.forward, camera.up)
 
         def project(p):

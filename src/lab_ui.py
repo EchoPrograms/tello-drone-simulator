@@ -506,6 +506,7 @@ class Lab(W.QMainWindow):
                 ("Toggle leader monitor", "F6", lambda: e.post("monitor")),
             ],
             "Environment": [
+                ("Light background", "Shift+B", self.background),
                 (
                     "Change mat",
                     "B",
@@ -558,12 +559,25 @@ class Lab(W.QMainWindow):
                 act.setShortcut(self.prefs.get("keys", {}).get(text, key))
                 act.triggered.connect(lambda checked=False, fn=fn: fn())
                 self.actions[text] = act
+        background = self.actions["Light background"]
+        background.setCheckable(True)
+        background.setChecked(self.prefs.get("light_background", False))
+        self.background()
         menu = self.menuBar().addMenu("Overlays")
         for name in view.OVERLAYS:
             a = menu.addAction(name)
             a.setCheckable(True)
             a.setChecked(name in self.prefs.get("flags", ["Identity", "Warning"]))
             self.flags[name] = a
+
+    def background(self):
+        light = self.actions["Light background"].isChecked()
+        self.prefs["light_background"] = light
+        self.viewport.setStyleSheet(
+            "background:#d8dcdf;color:#273038"
+            if light
+            else "background:#09121b;color:#bfd7e4"
+        )
 
     def full(self):
         hide = not self.isFullScreen()
@@ -860,7 +874,9 @@ class Lab(W.QMainWindow):
         )
 
     def map(self, f, flags):
-        img = np.full((540, 960, 3), (11, 21, 32), np.uint8)
+        light = self.prefs["light_background"]
+        bg = (216, 220, 223) if light else (11, 21, 32)
+        img = np.full((540, 960, 3), bg, np.uint8)
 
         def project(p):
             return tuple(
@@ -957,6 +973,7 @@ class Lab(W.QMainWindow):
         self.f = f
         i = e.index
         r = self.renderer
+        r.light_background = self.prefs["light_background"]
         self.frames += 1
         if not self.review and f.t - self.history_time >= 0.095:
             self.hist.append(f)
