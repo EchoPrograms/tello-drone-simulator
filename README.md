@@ -3,6 +3,16 @@
 Fly five simulated Tello drones in MuJoCo with a downward camera, OpenCV
 position tracking and formation scripts from your own drone-swarm-research checkout.
 
+[![Five simulated Tellos lift off from the mission mat, hover and fly in an Arrow formation](docs/media/flight.gif)](docs/media/arrow.mp4)
+
+**[Watch the Arrow flight](docs/media/arrow.mp4)** · 30 seconds, MP4
+
+Follow the five aircraft from takeoff through formation entry, turns and landing. Colored trails show their simulated paths.
+
+**[Watch the Lab walkthrough](docs/media/lab.mp4)** · 26 seconds, MP4
+
+See the fleet inspector, switch to the five downward cameras at 0:05, compare position errors at 0:12 and follow the red drone at 0:19.
+
 ## Quick start
 
 From a local build, start `./build/linux/tello-sim` or `build\windows\TelloSimulator.exe`.
@@ -30,6 +40,17 @@ the compact GLFW controls documented further down. The two viewers share
 routine layouts. Bare `--headless` retains the baseline flight model. Use
 `--enhanced --headless` for the Lab hardware, environment and navigation models.
 The Lab requires the new Qt runtime even if you already have version 1.1.
+
+### Inside Tello Lab
+
+![Follow view centered on the red Tello with its processed downward camera on the right and five live aircraft readings below](docs/media/fleet.png)
+
+| Vision | Telemetry |
+| --- | --- |
+| [![Five downward camera views showing raw, processed, threshold and optical flow images beside a plan view](docs/media/vision.png)](docs/media/vision.png) | [![Actual and estimated flight trails above the position error graph for all five drones](docs/media/telemetry.png)](docs/media/telemetry.png) |
+| Press **V** to compare camera processing across aircraft. | Open **Telemetry** and select **Position error (m)** to compare tracking accuracy. |
+
+To reproduce the demos, choose **Arrow**, **Centralized** and one cycle. Use **Shift+B** for the light background and enable **Actual trail** under **Overlays**.
 
 ### First flight
 

@@ -35,14 +35,15 @@ for os in "${targets[@]}"; do
   fi
   test -d "$dest/runtime"
   rm -rf "$dest/src" "$dest/assets"
-  mkdir -p "$dest"/{src,assets}
+  mkdir -p "$dest"/{src,assets,docs/media}
+  cp docs/media/* "$dest/docs/media/"
   cp src/*.py "$dest/src/"
   cp assets/tello-pad.png "$dest/assets/"
   cp README.md BUILD.md requirements.txt "$dest/"
   if [[ $os == linux ]]; then
     cp tools/tello-sim build/linux/
     if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
-      (cd build/linux && tar -czf "$temp/linux.tar.gz" tello-sim assets runtime src README.md BUILD.md requirements.txt)
+      (cd build/linux && tar -czf "$temp/linux.tar.gz" tello-sim assets runtime src docs/media README.md BUILD.md requirements.txt)
       mv "$temp/linux.tar.gz" build/tello-simulator-linux-x64.tar.gz
     fi
     continue
@@ -52,7 +53,7 @@ for os in "${targets[@]}"; do
   llvm-dlltool -m i386:x86-64 -d "$temp/kernel.def" -l "$temp/kernel.lib"
   lld-link /entry:start /subsystem:console /nodefaultlib /out:build/windows/TelloSimulator.exe "$temp/start.obj" "$temp/kernel.lib"
   if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
-    (cd build/windows && zip -qr "$temp/windows.zip" TelloSimulator.exe assets runtime src README.md BUILD.md requirements.txt && mv "$temp/windows.zip" ../tello-simulator-windows-x64.zip)
+    (cd build/windows && zip -qr "$temp/windows.zip" TelloSimulator.exe assets runtime src docs/media README.md BUILD.md requirements.txt && mv "$temp/windows.zip" ../tello-simulator-windows-x64.zip)
   fi
 done
 if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
