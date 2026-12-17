@@ -115,6 +115,8 @@ class Lab(W.QMainWindow):
         self.setWindowTitle("Tello Lab    /    Offline simulator")
         self.resize(1430, 940)
         self.c = args.config
+        if self.c.get("go2"):
+            self.setWindowTitle("Tello Lab + Go2 EDU    /    Offline simulator")
         self.names = names
         self.args = args
         self.engine = e = Engine(flight, args, names, run)
@@ -200,6 +202,8 @@ class Lab(W.QMainWindow):
         self.mode3 = combo(
             ["Orbit", "Top down", "Follow", "First person", "Placement", "Compare"]
         )
+        if self.c.get("go2"):
+            self.mode3.addItem("Follow Go2")
         self.mode3.currentTextChanged.connect(self.view_changed)
         self.viewport.mousePressEvent = self.press
         self.viewport.mouseMoveEvent = self.move
@@ -553,6 +557,19 @@ class Lab(W.QMainWindow):
             ],
             "Help": [("Guide", "F1", self.help), ("Walkthrough", "", self.tutorial)],
         }.items():
+            if name == "Environment" and self.c.get("go2"):
+                from go2 import MODES
+                self.dog_menu = self.menuBar().addMenu("Go2")
+                self.gaits = {}
+                for mode, key in zip(MODES, ["End", "Ctrl+Up", "Ctrl+Down", "Ctrl+Left", "Ctrl+Right"]):
+                    act = self.dog_menu.addAction(mode)
+                    act.setCheckable(True)
+                    text = "Go2 " + mode
+                    act.setShortcut(self.prefs.get("keys", {}).get(text, key))
+                    act.triggered.connect(lambda checked, m=mode: e.post("go2", m))
+                    self.gaits[mode] = self.actions[text] = act
+                self.dog_menu.addSeparator()
+                self.dog_menu.addAction("Follow Go2", lambda: self.mode3.setCurrentText("Follow Go2"))
             menu = self.menuBar().addMenu(name)
             for text, key, fn in actions:
                 act = menu.addAction(text)
@@ -719,6 +736,8 @@ class Lab(W.QMainWindow):
     def apply(self, c):
         if not c:
             return
+        if self.c.get("go2"):
+            c["go2"] = self.c["go2"]
         config.validate(c)
         self.c = c
         config.save(config.CONFIG, c)
@@ -890,6 +909,14 @@ class Lab(W.QMainWindow):
         for k, p, b in config.obstacles(self.renderer.c):
             if k != "Ceiling":
                 cv.rectangle(img, project(p - b), project(p + b), (119, 102, 84), 2)
+        if f.gait:
+            p = f.q[35:38]
+            w, x, y, z = f.q[38:42]
+            yaw = np.arctan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+            tip = p + .34*np.array([np.cos(yaw),np.sin(yaw),0])
+            cv.arrowedLine(img, project(p), project(tip), view.WHITE, 3)
+            a,b = project(p)
+            view.label(img, (a-10, b-12), "Go2")
         for i, p in enumerate(f.pos):
             angle = np.deg2rad(f.metrics[i, 5])
             tip = project(p + [0.19 * np.cos(angle), 0.19 * np.sin(angle), 0])
@@ -987,6 +1014,9 @@ class Lab(W.QMainWindow):
             self.wall = now
             self.simtime = f.t
         flags = {k for k, v in self.flags.items() if v.isChecked()}
+        if self.mode3.currentText() == "Follow Go2" and f.gait:
+            r.cam.lookat[:] += .22*(f.q[35:38] - r.cam.lookat)
+            r.cam.distance += .16*(1.65 - r.cam.distance)
         if self.focus is not None:
             r.cam.lookat[:] += 0.22 * (f.pos[i] - r.cam.lookat)
             r.cam.distance += 0.16 * (1.25 - r.cam.distance)
@@ -1041,6 +1071,11 @@ class Lab(W.QMainWindow):
         self.last_ui = now
         if self.right.isVisible():
             self.camera.show_rgb(self.camera_frame(f, i, self.camtype.currentText()))
+        if hasattr(self, "gaits"):
+            self.dog_menu.setEnabled(bool(f.gait))
+            for key, action in self.gaits.items():
+                action.setEnabled(not self.review and bool(f.gait))
+                action.setChecked(key == f.gait and not self.review)
         self.pause.setText(
             "Resume" if (not self.rate if self.review else e.paused) else "Pause"
         )
@@ -1055,6 +1090,8 @@ class Lab(W.QMainWindow):
             if f.flying.any()
             else "Running"
             if e.active
+            else "Walking"
+            if f.gait and f.gait != "Stand"
             else "Ready"
         )
         self.manual_button.setChecked(e.manual)
@@ -1084,7 +1121,8 @@ class Lab(W.QMainWindow):
         self.actions["Run"].setEnabled(
             not self.review and self.routines.currentRow() >= 0
         )
-        self.actions["Pause"].setEnabled(bool(e.active or self.review))
+        moving = bool(f.gait and f.gait != "Stand")
+        self.actions["Pause"].setEnabled(bool(e.active or self.review or moving or e.paused))
         self.actions["Land"].setEnabled(e.active and not self.review)
         self.actions["Lift or land"].setEnabled(e.manual)
         self.actions["Export ROS 2 bag"].setEnabled(bool(self.review))
@@ -1096,7 +1134,7 @@ class Lab(W.QMainWindow):
         self.timeline.setEnabled(bool(self.review))
         self.runbtn.setEnabled(not self.review and self.routines.currentRow() >= 0)
         self.stopbtn.setEnabled(not self.review and e.active)
-        self.pause.setEnabled(bool(self.review or e.active))
+        self.pause.setEnabled(bool(self.review or e.active or moving or e.paused))
         self.lift.setEnabled(bool(e.manual and not self.review))
         self.lift.setText("Land drone" if f.flying[i] else "Take off")
         self.linkbtn.setText("Disconnect" if f.links[i] else "Reconnect")
@@ -1105,8 +1143,11 @@ class Lab(W.QMainWindow):
         self.stats.setText(
             f"{int(f.t // 60):02d}:{f.t % 60:04.1f}     {self.fps:.0f} FPS    {self.rtf:.2f}× real time    {f.stage.capitalize()}"
         )
+        dog = ""
+        if f.gait:
+            dog = f"Go2 {'replay' if self.review else f.gait}    x {f.q[35]:.2f} m    y {f.q[36]:.2f} m    /    "
         self.note.setText(
-            (
+            dog + (
                 "Left drag to move    Right drag to rotate"
                 if self.mode3.currentText() == "Placement"
                 else "WASD move    Q/E turn    Arrows climb / descend"
@@ -1220,6 +1261,8 @@ class Lab(W.QMainWindow):
         path = path or W.QFileDialog.getExistingDirectory(self, "Recording", str(RUNS))
         if not path:
             return
+        if self.f and self.f.gait and self.f.gait != "Stand":
+            self.engine.post("go2", "Stand")
         self.review = Playback(path)
         self.rate = 0
         self.step = 0

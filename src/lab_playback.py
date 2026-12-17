@@ -69,7 +69,7 @@ class Playback:
         f.q, f.est, f.rot, f.battery, f.flying, f.ctrl, f.damage, f.mapped = map(
             np.array, (q, est, rot, bat, flying, ctrl, damage, mapped)
         )
-        f.pos = f.q.reshape(5, 7)[:, :3]
+        f.pos = f.q[:35].reshape(5, 7)[:, :3]
         f.target, f.cov, f.tof, f.wake, f.rssi, f.v, f.acc = map(
             np.array, self.tools[j][:7]
         )

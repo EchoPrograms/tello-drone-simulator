@@ -77,7 +77,7 @@ def sample(s):
     h = s.hw
     delta = s.xyz[:, None] - s.xyz
     distance = np.linalg.norm(delta, axis=2) + np.eye(5) * 1e6
-    R = s.data.xmat[1:].reshape(5, 3, 3)
+    R = s.data.xmat[1:6].reshape(5, 3, 3)
     angles = np.rad2deg(
         np.column_stack(
             (
@@ -162,7 +162,7 @@ class Study:
             s.air.wake,
             s.net.rssi,
             s.rates[:, :3],
-            s.data.qacc.reshape(5, 6)[:, :3],
+            s.data.qacc[:30].reshape(5, 6)[:, :3],
         ]
         info = dict(
             links=s.radio.link.tolist(),

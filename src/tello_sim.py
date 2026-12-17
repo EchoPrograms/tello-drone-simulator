@@ -95,7 +95,7 @@ def scene(starts,c=None):
             """)
             motors.append(f'<motor site="{name}" gear="0 0 1 0 0 {spin}" ctrlrange="0 .42"/>')
         bodies.append("</body>")
-    return mj.MjModel.from_xml_string(f"""
+    xml = f"""
     <mujoco model="Tello EDU formation lab">
       <option timestep="{1/c['physics_hz'] if c else .002}"/>
       <visual><global offwidth="1280" offheight="720"/><headlight ambient=".27 .27 .29" diffuse=".14 .14 .14" specular=".08 .08 .08"/></visual>
@@ -122,7 +122,11 @@ def scene(starts,c=None):
         {''.join(bodies)}
       </worldbody>
       <actuator>{''.join(motors)}</actuator>
-    </mujoco>""",assets=files)
+    </mujoco>"""
+    if c and c.get("go2"):
+        from go2 import assemble
+        return assemble(xml, files)
+    return mj.MjModel.from_xml_string(xml, assets=files)
 
 
 class Finished(Exception):
@@ -149,10 +153,14 @@ class SimFlight:
         self.fall_until = None
         self.fleet(5)
         self.data = mj.MjData(self.model)
+        self.dog = None
+        if self.config and self.config.get("go2"):
+            from go2 import Go2
+            self.dog = Go2(self.model, self.data, self.config["go2"])
         self.damage = tello_collision.RotorDamage(self.model)
         mj.mj_forward(self.model,self.data)
-        self.xyz = self.data.qpos.reshape(5,7)[:,:3]
-        self.rates = self.data.qvel.reshape(5,6)
+        self.xyz = self.data.qpos[:35].reshape(5,7)[:,:3]
+        self.rates = self.data.qvel[:30].reshape(5,6)
         self.target = np.zeros((5,3))
         self.mapped = np.zeros(5,bool)
         self.speed = np.full((5,1),.45)
@@ -321,7 +329,7 @@ class SimFlight:
     def navigation(self,rotation,gyro):
         air=self.air
         perfect=self.position_mode=="perfect"
-        air.sense(rotation,self.data.qacc.reshape(5,6)[:,:3])
+        air.sense(rotation,self.data.qacc[:30].reshape(5,6)[:,:3])
         if self.hw:self.hw.transducers(gyro)
         if perfect:
             air.rotation[:] = rotation
@@ -419,7 +427,7 @@ class SimFlight:
             for contact in self.data.contact:
                 if self.floor_ids.intersection(contact.geom):
                     i = int(max(self.model.geom_bodyid[contact.geom])) - 1
-                    if i >= 0 and fw.descending[i]:
+                    if 0 <= i < 5 and fw.descending[i]:
                         # A vertical face scraping a guard cannot support a landing.
                         normal_z = contact.frame[2] if contact.geom[0] in self.floor_ids else -contact.frame[2]
                         if contact.efc_address < 0 or normal_z < .7:
@@ -441,7 +449,7 @@ class SimFlight:
 
     def control(self):
         self.safety()
-        rotation = self.data.xmat[1:].reshape(5,3,3)
+        rotation = self.data.xmat[1:6].reshape(5,3,3)
         self.net.step()
         if getattr(self,"sdk_replies",None):
             pending=[]
@@ -485,12 +493,12 @@ class SimFlight:
             self.hw.trim[near] *= 1 - .5 * fade
         demand = np.column_stack((thrust,torque)) @ MIX.T
         shaft_load = (self.hw.rpm/self.hw.base_rpm)**2 if self.hw else None
-        self.power = self.air.motors(demand, self.data.ctrl, shaft_load)
+        self.power = self.air.motors(demand, self.data.ctrl[:20], shaft_load)
         self.power[~self.flying] = 0
         self.damage.apply(self.power,self.data.time)
-        self.data.xfrc_applied[1:,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl)
+        self.data.xfrc_applied[1:6,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl[:20])
         if self.hw:
-            self.data.xfrc_applied[1:,3:] = self.air.wake_torque
+            self.data.xfrc_applied[1:6,3:] = self.air.wake_torque
             self.hw.effects(rotation)
         minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
         self.closest = min(self.closest,minimum)
@@ -505,13 +513,17 @@ class SimFlight:
             if self.ticks%self.stride==0:
                 self.control()
             if self.hw:self.hw.motor_step()
-            else:self.data.ctrl[:] += self.air.response*(self.power.ravel()-self.data.ctrl)
+            else:self.data.ctrl[:20] += self.air.response*(self.power.ravel()-self.data.ctrl[:20])
+            if self.dog: self.dog.step(self.data)
             mj.mj_step(self.model,self.data)
             previous = self.damage.contacts_now
             self.damage.contacts(self.model,self.data)
             if self.damage.contacts_now:
                 for a,b in sorted(self.damage.contacts_now - previous):
-                    self.net.log(a-1, "aircraft contact", detail=b)
+                    if b > 5:
+                        self.net.log(a-1, "aircraft contact", detail="Go2 " + self.model.body(b).name)
+                    else:
+                        self.net.log(a-1, "aircraft contact", detail=b)
             if self.damage.damaged.any():
                 self.power[self.damage.failed]=0
                 cutoff = self.data.time >= self.damage.cutoff
@@ -641,7 +653,7 @@ class SimFlight:
         self.net.log(i,"motor cut")
         self.end_flight(i)
         self.radio.reason[i] = "motor cut"
-        self.data.ctrl.reshape(5,4)[i] = 0
+        self.data.ctrl[:20].reshape(5,4)[i] = 0
         self.power[i] = 0
         if self.hw:
             self.hw.rpm[i] = 0
@@ -803,6 +815,8 @@ def main():
     parser.add_argument("--replay",type=Path,help="Recording directory under sim-runs, or absolute path")
     parser.add_argument("--compare",type=Path,help="Reference hover or movement CSV")
     parser.add_argument("--compare-drone",type=int,choices=range(1,6),default=1)
+    parser.add_argument("--go2", choices=["Stand","Forward","Reverse","Turn left","Turn right"],
+                        nargs="?", const="Stand", help="Add the SDK2 Go2 in the selected gait")
     launcher.flight_options(parser)
     args = parser.parse_args()
     layout=settings.load(names)
@@ -817,9 +831,10 @@ def main():
     args.control = args.control or layout["control"]
     if args.randomize and (not args.headless or not 0<=args.offset_cm<=50 or not 0<=args.angle_deg<=180 or not .45<=args.min_health<=1 or not 0<=args.variation<=.2):parser.error("Use headless trials and valid randomization ranges")
     if not (args.headless or args.classic or args.replay or args.close_up or args.underside or args.paused):args.lab=True
-    if args.lab or args.enhanced or args.profile or args.randomize or args.trace:
+    if args.go2 or args.lab or args.enhanced or args.profile or args.randomize or args.trace:
         path=args.profile or lab_config.CONFIG
         c=args.config=lab_config.load(path if path.exists() or args.profile else None,COLORS)
+        if args.go2:c["go2"]=args.go2
         if args.trace:c["trace"]=str(args.trace)
         if c.get("trace") and not Path(c["trace"]).is_file():
             if args.trace:parser.error("Channel trace does not exist")

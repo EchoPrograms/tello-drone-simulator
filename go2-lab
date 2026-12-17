@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run the local fork with the Lab runtime and the workspace SDK, offline.
+set -euo pipefail
+export TELLO_LAUNCH_CWD=$PWD
+cd "$(dirname "$0")"
+base=$PWD
+ws=$(dirname "$base")
+export CYCLONEDDS_HOME="$ws/dds"
+export LD_LIBRARY_PATH="$CYCLONEDDS_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python="$base/build/linux/runtime/bin/python3.10"
+export PYTHONPATH="$base/src:$base/build/linux/runtime/lib/python3.10/site-packages:$ws/unitree_sdk2_python:$ws/.venv/lib/python3.10/site-packages"
+mkdir -p sim-runs/.cache
+export XDG_CONFIG_HOME="$base/sim-runs/config"
+mkdir -p "$XDG_CONFIG_HOME/tello-simulator"
+if [[ ! -f "$XDG_CONFIG_HOME/tello-simulator/repository.json" && -f "$HOME/.config/tello-simulator/repository.json" ]]; then
+    cp "$HOME/.config/tello-simulator/repository.json" "$XDG_CONFIG_HOME/tello-simulator/"
+fi
+exec bwrap --unshare-net --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
+  --bind "$base/sim-runs" "$base/sim-runs" --setenv TMPDIR "$base/sim-runs" \
+  --setenv XDG_CACHE_HOME "$base/sim-runs/.cache" --setenv GSETTINGS_BACKEND memory \
+  "$python" -sBu "$base/src/start.py" --go2 Stand "$@"

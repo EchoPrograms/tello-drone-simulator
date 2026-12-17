@@ -135,6 +135,8 @@ def load(path, colors):
 
 
 def validate(c):
+    if c.get("go2") not in (None,"Stand","Forward","Reverse","Turn left","Turn right"):
+        raise ValueError("Unknown Go2 gait")
     def check(v, a, b):
         if not math.isfinite(float(v)) or not a <= v <= b:
             raise ValueError(f"{v} must be in [{a}, {b}]")

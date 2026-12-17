@@ -63,7 +63,7 @@ class Hardware:
         a.capacity *= self.health
         self.resistance = a.resistance * (1 + 2 * (1 - self.health))
         self.eff = value("efficiency")[:, None]
-        self.mass = m.body_mass[1:].copy()
+        self.mass = m.body_mass[1:6].copy()
         a.surface = config["surface"]
         self.current = np.zeros(5)
         self.rpm = np.zeros((5, 4))
@@ -103,7 +103,7 @@ class Hardware:
         self.rpm[s.damage.failed] = 0
         self.phase = (self.phase + self.rpm * (self.dt * np.pi / 30)) % (2 * np.pi)
         losses = self.bent * (1 + 0.35 * np.sin(self.phase)) + 0.12 * self.guard
-        s.data.ctrl[:] = (
+        s.data.ctrl[:20] = (
             (
                 (self.rpm / self.base_rpm) ** 2
                 * (MASS * 9.81 / 4)
@@ -180,7 +180,7 @@ class Hardware:
         s = self.s
         a = s.air
         c = self.c
-        v = s.data.xfrc_applied[1:]
+        v = s.data.xfrc_applied[1:6]
         self.current[:] = a.current
         self.temperature += (
             0.01
@@ -214,7 +214,7 @@ class Hardware:
         v[:, :3] += (
             self.wake_rng.normal(size=(5, 3)) * a.wake[:, None] * 0.09 * c["wake"]
         )
-        thrust = s.data.ctrl.reshape(5, 4).sum(1)
+        thrust = s.data.ctrl[:20].reshape(5, 4).sum(1)
         for k, p, size in self.world:
             delta = s.xyz - p
             if k in ("Fan", "Window") and c["airflow"] in ("fan", "window"):
@@ -312,6 +312,17 @@ class Hardware:
                     )
                 else:
                     cv.fillConvexPoly(img, poly, 75.0)
+        if s.dog:
+            # Occlude the pad in the synthetic grayscale camera using the
+            # moving trunk and head. No dog pose goes to the estimator.
+            base = s.data.body("base_link")
+            for offset, half, gray in [([0,0,.06],[.22,.10],65),
+                                       ([.27,0,.05],[.07,.055],38)]:
+                corners = np.array([offset + np.array([dx*half[0],dy*half[1],0])
+                                    for dx,dy in ((-1,-1),(1,-1),(1,1),(-1,1))])
+                poly = project(corners @ base.xmat.reshape(3,3).T + base.xpos)
+                if poly is not None:
+                    cv.fillConvexPoly(img, poly, gray)
         if c["dirt"]:
             img *= 1 - c["dirt"] * np.exp(-((x - 68) ** 2 + (y + 44) ** 2) / 1300)
             cv.rectangle(

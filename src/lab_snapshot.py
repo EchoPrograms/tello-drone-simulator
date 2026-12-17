@@ -12,6 +12,9 @@ from lab_config import save
 def groups(s):
     # mj_step leaves the last force/kinematics sample at the start of the step.
     # Preserve that exact sample for the next IMU and range measurement.
+    if s.dog:
+        yield "go2", s.dog, ["mode", "drive"]
+        yield "go2_sensors", s.data, ["sensordata"]
     yield (
         "derived",
         s.data,

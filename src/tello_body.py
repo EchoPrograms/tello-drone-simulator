@@ -184,7 +184,7 @@ class Blades:
         self.ids = np.array([model.geom(f"prop{index}_{rotor}_{half}").id
                              for index in range(1,6) for rotor in range(4) for half in range(2)])
         self.local = model.geom_pos[self.ids]
-        self.pivots = np.repeat(model.site_pos,2,axis=0)
+        self.pivots = np.repeat(model.site_pos[model.actuator_trnid[:20,0]],2,axis=0)
         self.rotation = np.empty((40,3,3))
         for matrix,number in zip(self.rotation,self.ids):
             mj.mju_quat2Mat(matrix.ravel(),model.geom_quat[number])
@@ -192,15 +192,15 @@ class Blades:
         self.last = 0
 
     def update(self, data):
-        self.angle += (data.time-self.last)*np.tile([1,-1,-1,1],5)*70*np.sqrt(data.ctrl)
+        self.angle += (data.time-self.last)*np.tile([1,-1,-1,1],5)*70*np.sqrt(data.ctrl[:20])
         self.last = data.time
         angle = np.repeat(self.angle,2)
-        axis = np.repeat(data.xmat[1:].reshape(5,3,3),8,axis=0)
+        axis = np.repeat(data.xmat[1:6].reshape(5,3,3),8,axis=0)
         spin = np.broadcast_to(np.eye(3),(40,3,3)).copy()
         spin[:,0,0] = spin[:,1,1] = np.cos(angle)
         spin[:,0,1] = -np.sin(angle)
         spin[:,1,0] = np.sin(angle)
         basis = axis @ spin
-        origins = np.repeat(data.xpos[1:],8,axis=0)
+        origins = np.repeat(data.xpos[1:6],8,axis=0)
         data.geom_xpos[self.ids] = origins + np.einsum("nij,nj->ni",axis,self.pivots) + np.einsum("nij,nj->ni",basis,self.local-self.pivots)
         data.geom_xmat[self.ids] = (basis @ self.rotation).reshape(40,9)

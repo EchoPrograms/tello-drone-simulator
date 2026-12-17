@@ -94,12 +94,12 @@ class Pilot:
             self.notice = "Keep 40 cm apart"
             return
         self.notice = ""
-        pose = sim.data.qpos.reshape(5,7)[index]
+        pose = sim.data.qpos[:35].reshape(5,7)[index]
         pose[:2] = point
         pose[2] = max(.2,pose[2]) if sim.flying[index] else .022
         pose[3:] = [math.cos(yaw/2),0,0,math.sin(yaw/2)]
         sim.rates[index] = 0
-        sim.data.qacc_warmstart.reshape(5,6)[index] = 0
+        sim.data.qacc_warmstart[:30].reshape(5,6)[index] = 0
         mj.mj_forward(sim.model,sim.data)
         sim.initialize_pose(index)
 

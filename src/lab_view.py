@@ -114,7 +114,7 @@ def overlay(img, f, project, history, flags, index):
             if key == "target" and prev:
                 cv.drawMarker(img, prev, WHITE, cv.MARKER_TILTED_CROSS, 12, 1)
         R = np.empty(9)
-        mj.mju_quat2Mat(R, f.q.reshape(5, 7)[i, 3:].copy())
+        mj.mju_quat2Mat(R, f.q[:35].reshape(5, 7)[i, 3:].copy())
         R = R.reshape(3, 3)
         if "Velocity" in flags:
             line(p, p + f.v[i] * 0.5, col, 2)
@@ -134,7 +134,7 @@ def overlay(img, f, project, history, flags, index):
         if "Thrust" in flags:
             for (x, y), thrust in zip(
                 ((-0.044, -0.041), (-0.044, 0.041), (0.044, -0.041), (0.044, 0.041)),
-                f.ctrl.reshape(5, 4)[i],
+                f.ctrl[:20].reshape(5, 4)[i],
             ):
                 root = p + R @ [x, y, 0]
                 line(root, root + R[:, 2] * thrust, WHITE, 2)
@@ -213,7 +213,7 @@ class Render:
             d.geom_xpos[self.guards] += (
                 0.006
                 * f.guard[:, :, None]
-                * np.einsum("ijk,lk->ilj", d.xmat[1:].reshape(5, 3, 3), inward)
+                * np.einsum("ijk,lk->ilj", d.xmat[1:6].reshape(5, 3, 3), inward)
             ).reshape(20, 3)
 
     def lighten(self, scene, camera):

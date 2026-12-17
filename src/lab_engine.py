@@ -28,6 +28,7 @@ def snapshot(s):
 
     return SimpleNamespace(
         model=s.model,
+        gait=s.dog.mode if s.dog else None,
         mat=s.mat,
         t=s.data.time,
         phase=s.phase,
@@ -47,7 +48,7 @@ def snapshot(s):
         wake=s.air.wake.copy(),
         rssi=s.net.rssi.copy(),
         v=s.rates[:, :3].copy(),
-        acc=s.data.qacc.reshape(5, 6)[:, :3].copy(),
+        acc=s.data.qacc[:30].reshape(5, 6)[:, :3].copy(),
         metrics=sample(s),
         track=[tracker(t) for t in s.trackers],
         events=list(s.net.history)[-80:],
@@ -88,9 +89,11 @@ class Engine(threading.Thread):
         self.status = "Ready"
         self.load = 0.0
         self.hook = None
+        self.settle_until = 0.0
 
     def attach(self, s):
         self.sim = s
+        self.settle_until = 0.0
         self.stop = False
         self.reset_requested = False
         self.pilot.sim = s
@@ -131,7 +134,14 @@ class Engine(threading.Thread):
                 self.reset_requested = True
             elif name == "pause":
                 self.paused = not self.paused
+            elif name == "go2" and self.sim.dog:
+                self.sim.dog.mode = a[0]
+                self.settle_until = self.sim.data.time + 0.8
+                self.publish()
             elif name == "land":
+                if self.sim.dog:
+                    self.sim.dog.mode = "Stand"
+                    self.settle_until = self.sim.data.time + 0.8
                 self.pending = None
                 self.paused = False
                 self.stop = True
@@ -213,6 +223,21 @@ class Engine(threading.Thread):
             try:
                 self.poll()
                 if not self.pending:
+                    # Keep a single physics clock. Walking can start before a
+                    # routine and carry on through the handoff to its script.
+                    sim = getattr(self, "sim", None)
+                    if sim and sim.dog and not self.paused and not self.quit and (
+                        sim.dog.mode != "Stand" or sim.data.time < self.settle_until
+                    ):
+                        from tello_sim import Finished
+                        self.stop = False
+                        try:
+                            sim.sleep(0.02)
+                        except Finished:
+                            if not self.pending:
+                                sim.dog.mode = "Stand"
+                                self.settle_until = 0.0
+                        continue
                     time.sleep(0.015)
                     continue
                 name = self.pending

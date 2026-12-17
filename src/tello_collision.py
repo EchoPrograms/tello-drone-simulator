@@ -41,7 +41,8 @@ class RotorDamage:
             a, b = c.geom
             if c.efc_address >= 0:
                 u, v = int(model.geom_bodyid[a]), int(model.geom_bodyid[b])
-                if u and v and u != v:
+                # Robot self-contact and footfalls have no aircraft endpoint.
+                if 0 < min(u,v) <= 5 and u != v:
                     self.contacts_now.add((min(u,v), max(u,v)))
             if hasattr(self,"rails") and c.efc_address>=0:
                 for g in (a,b):

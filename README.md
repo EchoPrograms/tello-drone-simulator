@@ -1,4 +1,33 @@
-# Tello Simulator
+# Tello Lab + Unitree Go2 EDU
+
+This local Linux fork runs one free-standing Go2 and five Tellos in a shared MuJoCo scene. From this directory run
+
+```sh
+./go2-lab
+```
+
+Use **Go2 → Forward** to walk, then **Follow Go2** to orbit the robot. Press **End** to stand. Select a drone routine and press **Run** to fly in the same room. The dog can move independently before and during a flight. The original formation scripts still use their mission mat coordinates.
+
+| Control | Action |
+| --- | --- |
+| Ctrl + Up / Down | Walk forward / reverse |
+| Ctrl + Left / Right | Turn left / right |
+| End | Stand and settle |
+| Space | Pause or resume the shared simulation |
+| Home | Return to the overview |
+| R | Reset the dog and aircraft |
+
+Movement commands persist until changed. Watch the top-down view to stay clear of the walls. The status bar shows ground-truth coordinates for inspection. The dog can collide with aircraft and obstruct their cameras. Downward video approximates the trunk and head with projected shapes. The front camera uses the 3D model.
+
+## Local SDK2 setup
+
+The launcher uses Bubblewrap to isolate the simulation from hardware networks. The SDK2 Python `LowState_` and `LowCmd_` messages, including CRCs, pass in process at each physics step. MuJoCo supplies joint, foot-load and IMU measurements. The controller drives the 12 leg motors with torque and PD commands. This is an approximate diagonal trot. Unitree's proprietary Sport firmware and hardware DDS transport are outside the simulation.
+
+The launcher reads the sibling `unitree_mujoco` Go2 model, `unitree_sdk2_python`, `dds` and the workspace `.venv` with Cyclone DDS. It uses this fork's Linux Python 3.10 runtime under `build/linux/runtime`. To rebuild that runtime, run `tools/build.sh linux` with the dependencies in BUILD.md. Launch with `./go2-lab` to use the SDK2 integration. The upstream release packages below only cover the aircraft.
+
+For a recorded test run, use `./go2-lab arrow --headless --control centralized --record`. Open the resulting flight directory from the Review tab. To start in another gait, add `--go2 "Turn left"`. In a Python experiment, assign a callable to `sim.dog.controller` that accepts an SDK2 LowState and returns a LowCmd with a valid SDK2 CRC. The built-in controller resumes when you set it to `None`. Custom controller code and private state are outside snapshots.
+
+## Upstream Tello simulator
 
 https://github.com/user-attachments/assets/52db66f0-bc52-44fe-b7b9-8e82de86105c
 
