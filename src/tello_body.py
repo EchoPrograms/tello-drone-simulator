@@ -127,7 +127,7 @@ def visuals(index, color, arms):
     part("box",'pos="-.022 0 -.013" size=".0015 .0016 .0003"',"recess")
     part("box",'pos=".032 0 -.001" size=".0012 .010 .0065"',"prop")
     part("ellipsoid",'pos=".0334 .007 .001" size=".0006 .0013 .0019"',"glass")
-    part("mesh",'mesh="canopy"',color)
+    part("mesh",'mesh="canopy"',color.removesuffix("-NEW"))
     lettering = [
         [(0,2),(2,2),(1,2),(1,0)],
         [(5,2),(3,2),(3,0),(5,0)],

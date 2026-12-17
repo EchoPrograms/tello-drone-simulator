@@ -62,7 +62,8 @@ class Bench:
 
     def move(self, name, direction, cm):
         self.sim.phase = name
-        self.sim.target[self.index] += np.asarray(direction)*cm/100
+        if self.sim.radio.receive(self.index,self.time(),"move"):
+            self.sim.target[self.index] += np.asarray(direction)*cm/100
         self.sim.settle()
 
     def move_up(self, cm):
@@ -91,6 +92,8 @@ class Bench:
 
     def rotate(self, degrees):
         self.sim.phase = "Turn"
+        if not self.sim.radio.receive(self.index,self.time(),"rotate"):
+            return
         start = self.sim.yaw_goal[self.index]
         for step in range(1,101):
             self.sim.yaw_goal[self.index] = start+math.radians(degrees)*step/100

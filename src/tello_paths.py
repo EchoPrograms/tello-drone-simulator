@@ -14,6 +14,7 @@ CONFIG_DIR = (
 CONFIG = CONFIG_DIR / "repository.json"
 REQUIRED = (
     "main.py",
+    "preflight.py",
     "data/drone_catalog.json",
     "formations/formation_control.py",
     "formations/decentralized_planner.py",
@@ -42,7 +43,7 @@ def validate_repo(folder):
             or any(
                 not isinstance(row, dict)
                 or not isinstance(row.get("color"), str)
-                or row["color"].upper()
+                or row["color"].upper().removesuffix("-NEW")
                 not in {"RED", "GREEN", "BLACK", "BLUE", "YELLOW"}
                 or not row.get("serial_number")
                 for row in data.values()

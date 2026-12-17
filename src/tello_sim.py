@@ -4,7 +4,8 @@ import time
 from contextlib import contextmanager
 from functools import lru_cache
 from tello_paths import ROOT
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from tello_firmware import Firmware
 
 import cv2
 import mujoco as mj
@@ -15,7 +16,7 @@ import tello_launch as launcher
 import tello_vision as vision
 import tello_collision
 from tello_body import assets, catalog, visuals
-from tello_dynamics import MASS, RADIUS, Airframe
+from tello_dynamics import MASS, RADIUS, RESERVE, Airframe
 from tello_scripts import execute
 
 RESEARCH = launcher.RESEARCH
@@ -23,6 +24,8 @@ COLORS = catalog(RESEARCH)
 PAD_IMAGE = ROOT / "assets" / "tello-pad.png"
 PAD_SIDE = 3.0
 PAD_BOUNDS = (16, 91, 258, 333)
+# Default for direct SimFlight users. The launcher reads the checkout's LAUNCH_SPOTS.
+PARK_X_CM = ((-120,-120), (120,-120), (120,120), (-120,120), (0,0))
 HUB_PIXELS = ((137,212), (43,305), (230,305), (230,120), (43,120))
 
 
@@ -110,7 +113,12 @@ class Finished(Exception):
 class SimFlight:
     def __init__(self, plan, args):
         self.colors = COLORS
-        self.model = scene(LAUNCH_X_CM)
+        self.model = scene(getattr(args, "starts", PARK_X_CM))
+        self.radio = Firmware()
+        self.leader = None
+        self.notice = ""
+        self.fall_until = None
+        self.fleet(5)
         self.data = mj.MjData(self.model)
         self.damage = tello_collision.RotorDamage(self.model)
         mj.mj_forward(self.model,self.data)
@@ -122,10 +130,10 @@ class SimFlight:
         self.rounds = 0
         self.cycle_length = len(plan.origin_cycle) if plan else 0
         self.limit = args.cycles*self.cycle_length
+        self.entry_rounds = getattr(args, "entry_rounds", 2)
         self.single = False
         self.single_index=0
         self.central = False
-        self.continuing = False
         self.flying = np.zeros(5,dtype=bool)
         self.yaw_goal = np.arctan2(self.data.xmat[1:,3],self.data.xmat[1:,0])
         self.phase = "Ready"
@@ -191,36 +199,89 @@ class SimFlight:
             if dt>.25:
                 self.trackers[i].prev=None
             attitude=rotation[i]@cv2.Rodrigues(air.attitude_bias[i])[0]
-            fix,flow=self.trackers[i].observe(image,air.position[i,2],attitude,self.pad,dt)
+            fix,flow=self.trackers[i].observe(image,air.position[i,2],attitude,self.pad,dt,air.velocity[i])
             if not perfect:
                 air.correct_image(i,fix,flow)
 
     def switching(self):
-        return self.viewer is not None and self.viewer.pending is not None and self.air.charge.min() >= .12
+        return self.viewer is not None and self.viewer.pending is not None
 
     def change_routine(self, plan, cycles):
-        self.continuing = True
         self.single = False
         self.single_index=0
         self.landing = False
-        self.air.contact.fill(False)
+        self.leader = None
+        self.fleet(5)
+        self.notice = ""
+        self.start_keepalive()
+        self.radio.held.fill(False)
         self.queued.clear()
         self.commanded = False
         self.rounds = 0
         self.closest = np.inf
         self.cycle_length = len(plan.origin_cycle) if plan else 0
         self.limit = cycles*self.cycle_length
-        self.target[:] = self.air.position
+        holding = self.radio.link & ~self.radio.descending
+        self.target[holding] = self.air.position[holding]
         self.speed.fill(.45)
         self.yaw_goal[:] = np.arctan2(self.data.xmat[1:,3],self.data.xmat[1:,0])
 
+    def fleet(self, count):
+        self.count = count
+        self.tello_mgr = SimpleNamespace(tellos=[SimpleNamespace(num=i+1) for i in range(count)])
+
+    def start_keepalive(self):
+        self.radio.keepalive = True
+
+    def stop_keepalive(self):
+        self.radio.keepalive = False
+
+    def keepalive_hold(self, num):
+        self.radio.held[num-1] = True
+
+    def keepalive_release(self, num):
+        self.radio.held[num-1] = False
+
+    def monitor_leader(self):
+        self.radio.monitor = True
+
+    def begin_descent(self, i):
+        self.queued.pop(i, None)
+        self.target[i, :2] = self.air.position[i, :2]
+        self.target[i, 2] = -.08
+        self.speed[i] = .45
+
+    def safety(self):
+        fw = self.radio
+        for i, cause in fw.update(self.data.time, self.flying, self.air.charge, self.leader):
+            self.begin_descent(i)
+            self.notice = f"Drone {i+1} auto-land / {cause}"
+            print(f"{self.data.time:.2f}s {self.notice}")
+        if fw.descending.any():
+            for contact in self.data.contact:
+                if self.floor_ids.intersection(contact.geom):
+                    i = int(max(self.model.geom_bodyid[contact.geom])) - 1
+                    if i >= 0 and fw.descending[i]:
+                        self.flying[i] = False
+                        fw.descending[i] = False
+                        self.target[i] = self.air.position[i]
+                        fw.ack[i] = "landed"
+                        if fw.reason[i]:
+                            print(f"{self.data.time:.2f}s drone {i+1} landed / {fw.reason[i]}")
+            if not self.flying.any() and not self.landing:
+                raise Finished
+
     def control(self):
+        self.safety()
         rotation = self.data.xmat[1:].reshape(5,3,3)
         for index, (due, point, speed) in list(self.queued.items()):
             if self.data.time >= due:
+                del self.queued[index]
+                if not self.flying[index] or not self.radio.receive(index,self.data.time,"go"):
+                    self.radio.ack[index] = "no ACK"
+                    continue
                 self.target[index] = point
                 self.speed[index] = speed
-                del self.queued[index]
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation)
         request = (self.target-self.air.position)*1.65
@@ -234,20 +295,11 @@ class SimFlight:
         torque = np.column_stack((-.004*local[:,1],.004*local[:,0],-.006*error))
         torque -= gyro*[.0034,.0036,.0018]
         thrust = MASS*acceleration[:,2]/np.maximum(.8,rotation[:,2,2])
-        if self.landing:
-            for contact in self.data.contact:
-                if self.floor_ids.intersection(contact.geom):
-                    body = max(self.model.geom_bodyid[contact.geom])
-                    if body:
-                        self.air.contact[body-1] = True
         demand = np.column_stack((thrust,torque)) @ MIX.T
-        self.power = self.air.motors(demand, self.data.ctrl, self.landing)
+        self.power = self.air.motors(demand, self.data.ctrl)
         self.power[~self.flying] = 0
         self.damage.apply(self.power,self.data.time)
         self.data.xfrc_applied[1:,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl)
-        if not self.landing and self.air.charge.min()<.12:
-            print("Low simulated battery: returning to ground")
-            raise Finished
         minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
         self.closest = min(self.closest,minimum)
 
@@ -265,30 +317,51 @@ class SimFlight:
                 self.air.position[:]=self.xyz
                 self.air.velocity[:]=self.rates[:,:3]
             self.ticks += 1
+            if self.fall_until is not None and self.data.time >= self.fall_until:
+                self.fall_until = None
+                if not self.flying.any() and not self.landing:
+                    raise Finished
             if self.viewer and self.ticks%10==0:
                 self.viewer.sync()
                 if self.viewer.stop and not self.landing:
                     raise Finished
 
-    def takeoff(self, tello="All"):
-        launching = ~self.flying & ~self.damage.damaged
+    def takeoff(self, tello="All", sync=True):
+        selected = np.arange(5) < self.count
         if self.single:
-            launching[np.arange(5)!=self.single_index] = False
+            selected = np.arange(5) == self.single_index
+        if tello != "All":
+            selected &= np.arange(5) == tello-1
+        launching = selected & ~self.flying & ~self.damage.damaged
+        if np.any(launching & ((self.air.charge <= RESERVE) | ~self.radio.link)):
+            raise ValueError("Takeoff refused / battery reserve or link offline")
+        for i in np.flatnonzero(launching):
+            self.radio.reason[i] = ""
+            self.radio.receive(i,self.data.time,"takeoff")
         self.phase = "Takeoff" if launching.any() else "Transition"
         self.target[launching,2] = self.launch_height
         self.flying[launching] = True
         self.settle()
 
-    def land(self):
+    def land(self, tello="All", sync=True):
         self.phase = "Landing"
-        self.queued.clear()
-        self.landing = True
-        self.target[:,:2] = self.air.position[:,:2]
-        self.target[:,2] = -.08
-        self.sleep(5)
-        if self.xyz[:,2].max()>.04:
-            raise RuntimeError("Landing incomplete")
-        self.flying.fill(False)
+        self.landing = tello == "All"
+        selected = np.ones(5, bool) if self.landing else np.arange(5) == tello-1
+        # Each aircraft must receive the land command. A disconnected drone
+        # continues until its own watchdog fires or a retry reaches it.
+        deadline = self.data.time + self.radio.TIMEOUT + 6
+        while (self.flying & selected).any():
+            for i in np.flatnonzero(self.flying & selected & ~self.radio.descending):
+                if self.radio.receive(i,self.data.time,"land"):
+                    self.radio.descending[i] = True
+                    self.begin_descent(i)
+            if not sync:
+                return
+            self.sleep(.1)
+            if self.data.time > deadline:
+                raise RuntimeError("Landing incomplete")
+        if self.landing:
+            self.sleep(.3)
 
     def hover_check(self):
         self.phase = "Hover check"
@@ -316,18 +389,33 @@ class SimFlight:
                   f"{hover['tof'].mean():.2f} cm, SD {hover['tof'].std():.2f} cm, "
                   f"barometer SD {100*hover['baro'].std():.2f} cm")
 
+    def cut_motors(self, i):
+        self.queued.pop(i,None)
+        self.flying[i] = self.radio.descending[i] = False
+        self.radio.reason[i] = "motor cut"
+        self.data.ctrl.reshape(5,4)[i] = 0
+        if hasattr(self,"power"):
+            self.power[i] = 0
+        self.fall_until = self.data.time+1
+        self.notice = f"Drone {i+1} emergency motor cut"
+
     def emergency(self, tello):
+        for i in np.flatnonzero(self.flying):
+            if tello == "All" or tello == i+1:
+                self.cut_motors(i)
+        self.sleep(1)
         raise Finished
 
     def straight_from_pad(self, *, x, y, z, speed, pad, tello, sync=True):
         if not self.pad or pad!="m12" or tello not in range(1,6) or speed<=0:
             raise ValueError("Expected m12, drone 1–5 and positive speed")
         if not self.central:
-            self.phase = ["Scatter","Converge","Align"][self.rounds] if self.rounds < 3 else f"Cruise {self.rounds-2}"
+            phases = ("Scatter","Converge","Align")[-self.entry_rounds:]
+            self.phase = phases[self.rounds] if self.rounds < len(phases) else f"Cruise {self.rounds-len(phases)+1}"
         point = np.array([x,y,z],dtype=float)/100
-        if self.continuing and self.rounds == 0:
-            self.phase = "Altitude lanes"
-            point[:2] = self.target[tello-1,:2]
+        if not self.flying[tello-1] or self.radio.descending[tello-1]:
+            self.commanded = True
+            return
         self.queued[tello-1] = (self.data.time+self.rng.uniform(.035,.11),
                                 point, speed/100)
         self.commanded = True
@@ -344,6 +432,8 @@ class SimFlight:
                 if self.single:
                     active[np.arange(5)!=self.single_index]=False
                 if not active.any():
+                    if self.fall_until is not None:
+                        self.sleep(1)
                     if self.damage.damaged.any():
                         raise Finished
                     return
@@ -351,6 +441,9 @@ class SimFlight:
                 close = np.linalg.norm(error, axis=1).max() < .055
                 slow = np.linalg.norm(self.air.velocity[active], axis=1).max() < .105
                 stable = stable + 1 if close and slow and not self.queued else 0
+            for i in np.flatnonzero(active & self.radio.link):
+                if self.radio.ack[i] in ("takeoff","go"):
+                    self.radio.ack[i] += " ok"
         finally:
             self.waiting_since = None
 
@@ -360,7 +453,7 @@ class SimFlight:
         self.settle()
         self.commanded = False
         self.rounds += 1
-        if self.limit and self.rounds >= 3+self.limit:
+        if self.limit and self.rounds >= self.entry_rounds+self.limit:
             raise Finished
 
     @contextmanager
@@ -378,7 +471,9 @@ class SimFlight:
     def level(self, pad, sync):
         self.wait_sync()
         self.sleep(3.5)
-        self.target[:,2] = self.air.position[self.leader-1,2]
+        for i in np.flatnonzero(self.flying):
+            if self.radio.receive(i,self.data.time,"level"):
+                self.target[i,2] = self.air.position[self.leader-1,2]
         self.speed.fill(.5)
         self.settle()
 
@@ -408,8 +503,6 @@ def run_builtin(flight, sim, name, control, cycles, argv):
 
 
 def main():
-    if not (RESEARCH/"formations/formation_control.py").is_file():
-        raise SystemExit(f"Missing sibling checkout: {RESEARCH}")
     sys.path.insert(0,str(RESEARCH))
     transport = ModuleType("tello_sdk.fly_tello")
     transport.FlyTello = SimFlight
@@ -417,8 +510,11 @@ def main():
     from formations import formation_control as flight
 
     parser = argparse.ArgumentParser(description="Offline MuJoCo Tello formation lab")
+    parser.set_defaults(starts=LAUNCH_X_CM, entry_rounds=3)  # Legacy checkout
+    if hasattr(flight,"LAUNCH_SPOTS"):
+        parser.set_defaults(entry_rounds=2, starts=[(spot["x"],spot["y"]) for spot in flight.LAUNCH_SPOTS])
     names = sorted(flight.SLOT_OFFSETS)+["hover_test","movement_test","hover-check"]
-    parser.add_argument("formation",choices=names+["collision-demo"],nargs="?")
+    parser.add_argument("formation",choices=names+["collision-demo","line_hold"],nargs="?")
     parser.add_argument("--hover-check",action="store_true",help="Compare 30 s simulated hover with recorded sensor data")
     parser.add_argument("--underside",action="store_true",help="Inspect the first drone from beneath")
     parser.add_argument("--manual",action="store_true",help="Open the placement and manual flight panel")
@@ -431,6 +527,7 @@ def main():
     parser.add_argument("--position",choices=("perfect","realistic"))
     parser.add_argument("--down-hfov",type=float,dest="hfov")
     parser.add_argument("--camera-fps",type=int,choices=range(5,31),metavar="5..30")
+    launcher.flight_options(parser)
     args = parser.parse_args()
     layout=settings.load(names)
     args.optics={k:layout[k] for k in settings.CAMERA_DEFAULTS}
@@ -498,6 +595,8 @@ def run(flight,args,name,window):
     argv=[]
     if name not in ("manual","idle"):
         item=window.running_item if window and window.running_item else launcher.preset(name)
+        if not (window and window.running_item) and item["file"]=="main.py":
+            item["args"] += launcher.extra_args(args)
         name,control,argv=launcher.resolve(item,control)
         if window:
             window.running_mode=control
@@ -510,9 +609,6 @@ def run(flight,args,name,window):
     plan = plan_for(name)
     if window and not window.reset_requested and hasattr(window,"sim"):
         sim = window.sim
-        if sim.air.charge.min() < .12:
-            window.status = "Low battery - reset with R"
-            return
         if sim.damage.damaged.any() and name not in ("manual","idle"):
             if sim.flying.any():
                 sim.land()
@@ -520,7 +616,6 @@ def run(flight,args,name,window):
             return
         if name != "idle":
             sim.change_routine(plan,args.cycles)
-            sim.continuing = sim.flying.any()
     else:
         sim = SimFlight(plan,args)
     sim.central = False
@@ -539,7 +634,6 @@ def run(flight,args,name,window):
     try:
         if name=="idle":
             sim.phase = "Holding position"
-            sim.target[sim.flying] = sim.air.position[sim.flying]
             while True:
                 sim.sleep(.02)
         elif name=="manual":
@@ -553,7 +647,6 @@ def run(flight,args,name,window):
             def launch(routine):
                 routine,mode,words=launcher.resolve(launcher.preset(routine),control)
                 sim.change_routine(plan_for(routine),args.cycles)
-                sim.continuing=sim.flying.any()
                 run_builtin(flight,sim,routine,mode,args.cycles,words)
             execute(RESEARCH/name,argv,sim,window.builtins,launch,Finished)
         else:
@@ -567,14 +660,14 @@ def run(flight,args,name,window):
         window.status=f"Launch failed  {error}"[:85]
         return
     except (Finished,KeyboardInterrupt):
-        if not sim.landing and not sim.switching():
+        if sim.flying.any() and not sim.landing and not sim.switching():
             sim.land()
     if sim.switching():
         return
     if sim.flying.any() and not sim.landing:
         sim.land()
     if window:
-        window.status = "Landed - select a run"
+        window.status = sim.notice or "Landed - select a run"
     print(f"{name}: {sim.rounds} moves, {sim.data.time:.1f}s simulated, minimum separation {100*sim.closest:.1f} cm")
     print(f"Battery remaining: {sim.air.charge.min():.1%}–{sim.air.charge.max():.1%}, missed pad updates: {sim.air.missed}")
     if sim.damage.damaged.any():

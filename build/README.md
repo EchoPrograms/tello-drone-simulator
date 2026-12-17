@@ -1,14 +1,11 @@
-# Tello Simulator v1.0.0
+# Simulator builds
 
-Download and extract one complete archive into a writable folder.
+Run `./linux/tello-sim` or `windows\TelloSimulator.exe` from this build directory.
+For another computer, extract the full x64 archive for its platform.
 
-| Platform | Download | Launch |
-| --- | --- | --- |
-| Linux x64 | [tar.gz](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.0.0/tello-simulator-linux-x64.tar.gz) | `./tello-sim` with Bubblewrap installed |
-| Windows x64 | [zip](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.0.0/tello-simulator-windows-x64.zip) | `TelloSimulator.exe` |
+The [build instructions](../BUILD.md) generate both platform directories,
+the archives and [SHA256SUMS](SHA256SUMS). Use `sha256sum -c SHA256SUMS`
+on Linux or `Get-FileHash` in PowerShell to verify local archives.
 
-Compare your archive with [SHA256SUMS](SHA256SUMS) using `sha256sum` on Linux
-or `Get-FileHash` in PowerShell. The archives include Python and the simulator
-dependencies. Choose a trusted drone-swarm-research checkout on first launch.
-
-The [build instructions](../BUILD.md) generate linux/ and windows/ locally.
+Published [GitHub releases](https://github.com/EchoPrograms/tello-drone-simulator/releases)
+include their own checksums. Version 1.0.0 predates the updated drone catalog.

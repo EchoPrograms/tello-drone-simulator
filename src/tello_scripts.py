@@ -55,7 +55,6 @@ def dispatch(sim, command, names, builtin):
             and numeric(speed, 10, 100)
         ):
             sim.phase = f"Move drone {i}"
-            sim.continuing = False
             sim.straight_from_pad(x=x, y=y, z=z, speed=speed, pad="m12", tello=i)
             sim.wait_sync()
         case ["run", name] if name in names:

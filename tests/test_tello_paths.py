@@ -30,7 +30,7 @@ class RepoPicker(unittest.TestCase):
                 {
                     str(i): dict(color=color, serial_number=f"sim{i}")
                     for i, color in enumerate(
-                        ("RED", "GREEN", "BLUE", "YELLOW", "BLACK")
+                        ("RED", "GREEN-NEW", "BLUE", "YELLOW-NEW", "BLACK")
                     )
                 }
             )

@@ -228,7 +228,7 @@ class Tracker:
         self.matches = count
         return fit[:, 2]
 
-    def observe(self, image, height, attitude, enabled, dt):
+    def observe(self, image, height, attitude, enabled, dt, velocity=None):
         self.frame = image
         self.matches = 0
         self.accepted = set()
@@ -250,8 +250,15 @@ class Tracker:
         flow = None
         if self.prev is not None:
             old, features, plane = self.prev
+            # At 30 cm, a single frame of motion can exceed the LK search window.
+            # Predict feature displacement from the IMU and the two ground planes.
+            seed = None
+            if velocity is not None and height > .19:
+                expected = project(features, plane) - velocity[:2] * dt
+                seed = np.float32(project(expected, np.linalg.inv(transform))).reshape(-1,1,2)
             tracked, ok, error = cv.calcOpticalFlowPyrLK(
-                old, image, features, None, winSize=(15, 15), maxLevel=2
+                old, image, features, seed, winSize=(15, 15), maxLevel=2,
+                flags=cv.OPTFLOW_USE_INITIAL_FLOW if seed is not None else 0
             )
             mask = (ok.ravel() > 0) & (error.ravel() < 18)
             if mask.sum() >= 5:
@@ -260,7 +267,9 @@ class Tracker:
                     tracked[mask], transform
                 )
                 flow = np.median(delta, axis=0) / dt
-                if np.linalg.norm(flow) > 2:
+                if np.linalg.norm(flow) > 2 or (
+                    velocity is not None and np.linalg.norm(flow-velocity[:2]) > .35
+                ):
                     flow = None
         features = cv.goodFeaturesToTrack(image, 42, 0.06, 9)
         self.prev = (

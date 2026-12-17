@@ -13,7 +13,7 @@ class MatTracking(unittest.TestCase):
         sim = SimFlight(
             None, SimpleNamespace(seed=42, cycles=1, position="realistic", hfov=70)
         )
-        blue = 4
+        blue = sim.colors.index("BLUE")
         sim.single = sim.pad = True
         sim.single_index = blue
         sim.flying[blue] = True

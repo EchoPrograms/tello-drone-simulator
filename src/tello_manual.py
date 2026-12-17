@@ -2,6 +2,8 @@
 
 import math
 
+from tello_dynamics import RESERVE
+
 import glfw
 import mujoco as mj
 import numpy as np
@@ -20,7 +22,7 @@ class Pilot:
         self.sim = self.window.sim
         self.descending.clear()
         self.sim.pad = True
-        self.sim.speed.fill(.8)
+        self.sim.speed[~self.sim.radio.descending] = .8
         self.sim.yaw_goal[:] = np.arctan2(self.sim.data.xmat[1:,3],self.sim.data.xmat[1:,0])
         self.mode(edit)
 
@@ -82,6 +84,9 @@ class Pilot:
     def place(self, point, yaw):
         sim = self.sim
         index = self.index
+        if sim.radio.descending[index]:
+            self.notice="Auto-landing"
+            return
         point = np.clip(point,-1.35,1.35)
         if np.any(np.linalg.norm(np.delete(sim.xyz[:,:2],index,axis=0)-point,axis=1)<.4):
             self.notice = "Keep 40 cm apart"
@@ -104,6 +109,13 @@ class Pilot:
     def toggle_flight(self):
         sim = self.sim
         index = self.index
+        if sim.radio.descending[index] or not sim.radio.link[index]:
+            self.notice="Auto-landing or link offline"
+            return
+        if not sim.flying[index] and sim.air.charge[index] <= RESERVE:
+            self.notice="Battery reserve / reset with R"
+            return
+        self.notice=""
         if sim.damage.damaged[index]:
             self.notice="Rotor damage / reset with R"
             return
@@ -114,6 +126,8 @@ class Pilot:
             self.descending.discard(index)
             sim.target[index] = sim.air.position[index]
             sim.target[index,2] = sim.launch_height
+            sim.radio.receive(index,sim.data.time,"takeoff")
+            sim.radio.reason[index] = ""
             sim.flying[index] = True
         else:
             self.descending.add(index)
@@ -131,6 +145,8 @@ class Pilot:
                     sim.target[index] = sim.xyz[index]
         index = self.index
         if not sim.flying[index] or index in self.descending:
+            return
+        if not sim.radio.receive(index,sim.data.time,"sticks"):
             return
         turn = pressed(glfw.KEY_Q)-pressed(glfw.KEY_E)
         sim.yaw_goal[index] += turn*.027

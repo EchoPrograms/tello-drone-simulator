@@ -40,7 +40,7 @@ for os in "${targets[@]}"; do
   cp assets/tello-pad.png "$dest/assets/"
   cp README.md BUILD.md requirements.txt "$dest/"
   if [[ $os == linux ]]; then
-    cp tello-sim build/linux/
+    cp tools/tello-sim build/linux/
     if [[ ${NO_ARCHIVES:-0} != 1 ]]; then
       (cd build/linux && tar -czf "$temp/linux.tar.gz" tello-sim assets runtime src README.md BUILD.md requirements.txt)
       mv "$temp/linux.tar.gz" build/tello-simulator-linux-x64.tar.gz

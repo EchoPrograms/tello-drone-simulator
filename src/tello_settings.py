@@ -289,7 +289,7 @@ def edit(names, control, navigation=None):
             return
         helptext.set(
             {
-                "main.py": "Example   --formation column --control decentralized\nOmit --control to use the controller selected above.",
+                "main.py": "Example   --formation column --preflight --staggered-takeoff\nOptional   --control centralized --scatter-first    |    Echelon supports --fleet-size 2",
                 "hover_test.py": "Example   --ip 192.168.0.102   (simulated aircraft 2)",
                 "movement_test.py": "This script takes no arguments.",
                 DEMO: "Two simulated aircraft cross paths. No arguments.",

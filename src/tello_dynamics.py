@@ -5,6 +5,10 @@ import numpy as np
 MASS = .087
 RADIUS = .0381
 CONTROL_DT = .01
+RESERVE = .12
+# Nominal hover time to the per-aircraft landing reserve, measured by the operator.
+HOVER_SECONDS = 450
+FULL_DISCHARGE_SECONDS = HOVER_SECONDS / (1 - RESERVE)
 
 
 class Airframe:
@@ -17,7 +21,7 @@ class Airframe:
         self.gain = rng.uniform(.984, 1.016, (5, 4))
         self.response = 1 - np.exp(-timestep / rng.uniform(.012, .022, 20))
         self.charge = np.ones(5)
-        self.capacity = rng.uniform(.94, 1.06, 5)
+        self.capacity = rng.uniform(.96, 1.04, 5)
         self.position = initial.copy()
         self.velocity = np.zeros_like(initial)
         self.range_cm = initial[:, 2] * 100
@@ -25,7 +29,6 @@ class Airframe:
         self.accel_bias = np.zeros((5,3))
         self.missed = 0
         self.wind = np.zeros(3)
-        self.contact = np.zeros(5, dtype=bool)
 
     def navigate(self, rates):
         noise = self.rng.standard_normal
@@ -81,15 +84,13 @@ class Airframe:
         boost = .12 * np.exp(-np.maximum(0, xyz[:, 2]) / RADIUS)
         return drag + rotation[:, :, 2] * (boost * thrust)[:, None]
 
-    def motors(self, demand, ctrl, landing):
+    def motors(self, demand, ctrl):
         load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)
         draw = .12 + .88 * np.mean(load**1.5, axis=1)
-        self.charge = np.maximum(0, self.charge - CONTROL_DT * draw / (780 * self.capacity))
+        self.charge = np.maximum(0, self.charge - CONTROL_DT * draw / (FULL_DISCHARGE_SECONDS * self.capacity))
         voltage = 1 - .15 * (1 - self.charge) - .02 * np.maximum(0, draw - 1)
         available = .42 * voltage[:, None]**2
         throttle = np.round(512 * np.sqrt(np.clip(demand / available, 0, 1))) / 512
         thrust = available * throttle**2 * self.gain * self.rng.normal(1, .003, (5, 4))
         thrust[self.charge <= 0] = 0
-        if landing:
-            thrust[self.contact] = 0
         return np.minimum(.42, thrust)

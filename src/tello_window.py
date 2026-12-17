@@ -64,6 +64,7 @@ class Window:
         self.hfov=layout["hfov"]
         self.ghosts=layout["ghosts"]
         self.vision_debug=layout["vision_debug"]
+        self.safety_panel = False
         self.debug_index=0
         self.view=layout["view"]
         self.scripts = layout["scripts"]
@@ -180,6 +181,21 @@ class Window:
     def key(self, window, key, scan, action, mods):
         if action != glfw.PRESS:
             return
+        if key == glfw.KEY_F4:
+            self.safety_panel = not self.safety_panel
+            return
+        if self.safety_panel and key in (glfw.KEY_F5,glfw.KEY_F6,glfw.KEY_F7,glfw.KEY_C):
+            sim = self.sim
+            index = self.debug_index
+            if key == glfw.KEY_C:
+                self.debug_index = (index+1)%5
+            elif key == glfw.KEY_F5:
+                sim.radio.link[index] = not sim.radio.link[index]
+            elif key == glfw.KEY_F6:
+                sim.radio.monitor = not sim.radio.monitor
+            elif sim.flying[index]:
+                sim.cut_motors(index)
+            return
         if key in (glfw.KEY_M,glfw.KEY_P):
             self.run("manual" if key==glfw.KEY_M else "place")
         elif self.manual and key in (glfw.KEY_TAB,glfw.KEY_T,glfw.KEY_S):
@@ -196,6 +212,9 @@ class Window:
 
     def run(self, command):
         if self.settings_process:
+            return
+        if command=="safety":
+            self.safety_panel = not self.safety_panel
             return
         if command=="position":
             self.position_mode="perfect" if self.position_mode=="realistic" else "realistic"
@@ -340,7 +359,7 @@ class Window:
         line(13,f"Speed   {self.speed}x"+("" if self.manual else "   [S]"),"speed")
         line(14,"Cruise   "+(str(self.cycles)+" cycle(s)" if self.cycles else "continuous"),"cycle")
         line(15,"Reset camera   [Home]","camera")
-        line(16,f"{sim.data.time:.1f} s     Battery {sim.air.charge.min():.0%}")
+        line(16,f"{sim.data.time:.0f}s   {sim.air.charge.min():.0%}   Safety [F4]","safety",self.safety_panel)
         line(17,"Min gap   %.1f cm" % (100*sim.closest) if not sim.single else f"Aircraft   {sim.single_index+1:02d}")
         focus = "Close-up" if self.focus is None else f"{self.focus+1}  {sim.colors[self.focus]}"
         line(18,focus+"   [F]", "focus",self.focus is not None)
@@ -364,6 +383,8 @@ class Window:
             elapsed=sim.data.time-sim.waiting_since
             if elapsed>=5:
                 status+=f"   /   Waiting for target {elapsed:.0f}s"
+        if self.active and sim.notice:
+            status += "   /   " + sim.notice
         if sim.damage.damaged.any():
             ids=", ".join(str(i+1) for i,damaged in enumerate(sim.damage.damaged) if damaged)
             status=f"Rotor damage on {ids}   /   R to repair"
@@ -376,6 +397,10 @@ class Window:
                        mode.capitalize()+"  /  "+label+"  /  "+status,"",self.context)
         if self.vision_debug:
             tello_debug.camera(sim,self.debug_index,width,height,self.context,self.view)
+        if self.safety_panel:
+            area=mj.MjrRect(self.sidebar+10,85 if self.manual else 10,width-self.sidebar-20,174)
+            mj.mjr_overlay(mj.mjtFont.mjFONT_NORMAL,mj.mjtGridPos.mjGRID_BOTTOMLEFT,
+                           area,sim.radio.report(sim,self.debug_index),"",self.context)
         glfw.swap_buffers(self.window)
 
     def sync(self):

@@ -5,15 +5,7 @@ base=$(cd -- "$(dirname -- "$0")" && pwd -P)
 cd "$base"
 config="${XDG_CONFIG_HOME:-$HOME/.config}/tello-simulator"
 mkdir -p "$base/sim-runs/.cache" "$config"
-if [[ -x runtime/bin/python3.10 ]]; then
-    python="$base/runtime/bin/python3.10"
-elif [[ -x build/linux/runtime/bin/python3.10 ]]; then
-    python="$base/build/linux/runtime/bin/python3.10"
-elif [[ -x ../.venv/bin/python ]]; then
-    python="$base/../.venv/bin/python"
-else
-    python="$base/.venv/bin/python"
-fi
+python="$base/runtime/bin/python3.10"
 if ! command -v bwrap >/dev/null; then
     echo "Please install bubblewrap to run the offline simulator." >&2
     exit 1

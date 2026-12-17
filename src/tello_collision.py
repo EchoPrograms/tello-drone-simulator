@@ -79,21 +79,29 @@ class RotorDamage:
 def demo(sim):
     """Cross two offset paths at hover height. No imposed rotation or forced damage."""
     pair = [0, 2]
+    if not sim.radio.link[pair].all() or sim.radio.descending[pair].any():
+        raise ValueError("Collision demo requires connected drones 1 and 3")
     sim.phase = "Collision demo / takeoff"
     sim.pad = True
+    for i in pair:
+        sim.radio.receive(i, sim.data.time, "takeoff")
     sim.flying[pair] = True
     sim.target[pair, 2] = 1.05
     sim.speed[pair] = 0.65
     sim.yaw_goal[pair] = [0, np.pi]
     sim.settle()
     sim.phase = "Collision demo / staging"
-    sim.target[pair, :2] = [[-0.55, 0.041], [0.55, -0.041]]
+    for i, position in zip(pair, ([-0.55, 0.041], [0.55, -0.041])):
+        if sim.radio.receive(i, sim.data.time, "go"):
+            sim.target[i, :2] = position
     sim.settle()
     sim.sleep(0.65)
     sim.phase = "Collision demo / crossing"
     sim.speed[pair] = 0.95
     for direction in (1, -1, 1):
-        sim.target[pair, 0] = [0.55 * direction, -0.55 * direction]
+        for i, x in zip(pair, (0.55 * direction, -0.55 * direction)):
+            if sim.radio.receive(i, sim.data.time, "go"):
+                sim.target[i, 0] = x
         for _ in range(120):
             sim.sleep(0.02)
             if sim.damage.damaged.any():

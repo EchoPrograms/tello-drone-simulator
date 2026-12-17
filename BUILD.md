@@ -14,7 +14,8 @@ On Ubuntu with uv installed, run
     tools/build.sh linux
     ./build/linux/tello-sim
 
-The output is build/tello-simulator-linux-x64.tar.gz. The viewer needs an
+The script installs the launcher from tools/tello-sim into build/linux/.
+The output archive is build/tello-simulator-linux-x64.tar.gz. The viewer needs an
 X11 or XWayland session, OpenGL and permission to create user namespaces.
 
 ## Windows

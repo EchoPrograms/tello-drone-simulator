@@ -5,8 +5,10 @@ position tracking and formation scripts from your own drone-swarm-research check
 
 ## Quick start
 
-Download the x64 archive for your platform from [GitHub Releases](https://github.com/EchoPrograms/tello-drone-simulator/releases/latest).
-Extract the entire archive to a writable folder. Python is included.
+From a local build, start `./build/linux/tello-sim` or `build\windows\TelloSimulator.exe`.
+If you have an archive, extract it to a writable folder first. Python is included.
+Commands below run inside the platform folder. Build from source for changes
+newer than the [published releases](https://github.com/EchoPrograms/tello-drone-simulator/releases).
 
 - **Linux** requires Bubblewrap (Ubuntu package `bubblewrap`), X11 or XWayland and OpenGL. Run `./tello-sim` in the extracted folder.
 - **Windows** requires an OpenGL graphics driver. Open `TelloSimulator.exe`. In PowerShell use `.\TelloSimulator.exe` in place of `./tello-sim` in the examples.
@@ -151,7 +153,21 @@ Page Down cycles groups of nine entries. Number keys run a visible preset.
 
 The offline adapter runs the repo's main flight logic with simulated time
 and battery handling. It disables hardware, capture and network operations.
-Supported main.py options are --formation, --control and --label benign.
+Use `--formation`, `--control` and `--label benign` with the following optional flight arguments.
+
+| F2 arguments for main.py | Behavior |
+| --- | --- |
+| `--formation column --preflight` | Check five simulated links and battery readings with the checkout's preflight evaluator. Its current minimum is 20%. |
+| `--formation diamond --staggered-takeoff` | Launch individually in the checkout's order. |
+| `--formation arrow --simultaneous-takeoff` | Lift together, the current default. |
+| `--formation square --control centralized --scatter-first` | Include the optional initial scatter and leveling. |
+| `--formation echelon --control centralized --fleet-size 2` | Select the first two catalog slots, including for leader selection. Centralized Echelon supports 2–5. |
+| `--formation line_hold --control centralized` | Hold a static line. Select continuous for an indefinite hold. |
+
+For the command line, supply the formation as a positional name, e.g.
+`./tello-sim column --control decentralized --preflight`.
+The flight-summary webhook and capture/export hooks are disabled.
+
 Omitting --control uses the launcher selection. The two bench tests use
 simulated DJITelloPy. On Linux only, Browse requires /usr/bin/python and can also select a standalone repo Python file
 that uses the offline worker's takeoff, sleep, go, land or run helpers.
@@ -161,14 +177,12 @@ hardware SDK programs unchanged.
 
 ## Formation control
 
-Centralized follows the selected launcher’s default. It calls startup,
-selects a leader, uses the repo's reset and leveling procedure, reassigns
-the leader and runs the named leader/follower method. The simulator models
-the SDK's level command with estimated leader height. Decentralized uses
-the repo's decentralized planner and its scatter points, lanes and cruise.
-During a midair decentralized switch the drones enter their altitude lanes
-in place. No Column coordinates are overridden. The two single-aircraft
-tests and hover comparison are independent of this setting.
+The simulator reads the companion formation code at launch. Restart it after
+updating that checkout. With revision `2eb080b` the drones enter their slots
+directly in separate altitude lanes. Decentralized entry converges and then
+aligns. Both Column modes sweep sideways across the mat. The shorter
+30 cm lane uses inertial velocity to predict optical flow between camera frames.
+Actual position is available to the controller in Perfect mode only.
 
 Use `./tello-sim column --control decentralized --headless` or
 `--control centralized` to override the saved choice for a run. Finite
@@ -177,19 +191,46 @@ For the launcher’s continuous behavior, select continuous before starting.
 Simulated spacing can drop below 40 cm in either mode. The viewer reports
 the minimum observed gap. The simulator does not certify real flight paths.
 
-A fresh session starts in an X on the floor. Drone 1 sits at the center and
-drones 2–5 face inward from the four printed rotor hubs on the 3 m × 3 m mat.
-The pad is redrawn in `tello-pad.svg` and rendered at build time as a
-4096-pixel texture with `rsvg-convert`. Launch coordinates follow the original reference.
-After takeoff the planner moves them to its formation-specific idle positions.
+The initial X comes from `LAUNCH_SPOTS` in the selected formation module.
+For the updated catalog, slots 1–4 face inward from the corners at ±120 cm.
+Slot 5 (Yellow-new) starts in the center. The 3 m mat uses a 4096-pixel
+texture rendered from `assets/tello-pad.svg` at build time.
 The simulator interprets pad coordinates in centimetres and speeds in
 centimetres per second. The nominal mass is 87 g and propeller diameter is 76.2 mm.
 The controller runs at 100 Hz. It uses filtered velocity and position for
 arrival checks. MuJoCo contacts stop individual motors on landing.
 Command delays, motor variation and lag, gyro drift, drag, gusts, rotor wake
-and ground effect are approximate. Battery capacity assumes 13 minutes at
-nominal hover load, with a 12% landing threshold. The battery and airflow
-models have not been calibrated.
+and ground effect are approximate.
+
+## Safety and battery
+
+Click **Safety** or press **F4** to see each aircraft's charge, flight state,
+link, last received command or landing reason, and command age in simulated
+seconds. The following keys work while the panel is open.
+
+| Key | Effect |
+| --- | --- |
+| C | Move the selection marker to the next camera and radio. |
+| F5 | Disconnect or reconnect the selected simulated radio. |
+| F6 | Toggle the centralized leader monitor. It starts off. On leader loss reachable followers land and the leader relies on its local watchdog. |
+| F7 | Cut motor power immediately on the selected simulated drone. |
+| L | Request a controlled landing for the fleet. |
+| R | Restore the X with fresh batteries, intact rotors and live links. |
+
+Try a continuous Column flight. Open F4, choose a drone with C, then
+press F5. The selected drone starts descending 10 simulated seconds after
+its last received command. The SDK keepalive checks every 2 seconds and
+skips drones commanded within 5 seconds or held during launch. A missing
+visual fix alone leaves the command timer unchanged. Changing the mat can
+still cause drift. Pad moves have a simulated 35–110 ms delivery delay.
+The status messages model local command receipt and completion.
+
+Each drone consumes power according to motor load, with ±4% capacity variation.
+Nominal hover reaches the 12% automatic landing reserve in about 7½ minutes.
+The reserve and watchdog timing are simulator assumptions. Other drones can
+continue after an individual low-battery landing. A finite routine also lands
+the fleet when it completes. Use continuous flight to observe the full discharge.
+This simulator approximates onboard behavior and does not run DJI firmware.
 
 ## Position and camera debugging
 
