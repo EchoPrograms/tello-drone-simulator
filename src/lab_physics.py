@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 import time
+import cv2 as cv
 import numpy as np
 import mujoco as mj
 from lab_config import obstacles
@@ -69,6 +70,9 @@ class Hardware:
         self.spin_delay = self.rng.uniform(0, 0.012, (5, 4))
         self.bent = np.zeros_like(self.rpm)
         self.guard = np.zeros_like(self.rpm)
+        # Stable per-aircraft response spread, independent of trial noise.
+        self.position_gain = value("position_gain")[:, None]
+        self.velocity_gain = value("velocity_gain")[:, None]
         self.trim = np.zeros(5)
         self.touch = np.zeros(5)
         self.next_frame = np.zeros(5)
@@ -223,7 +227,6 @@ class Hardware:
             ] * normal
 
     def image(self, i, image, dt):
-        import cv2 as cv
 
         s = self.s
         c = self.c
@@ -336,29 +339,34 @@ class Hardware:
         t = s.data.time
         if self.pending[i] is not None and t + 1e-8 >= self.pending[i][0]:
             stamp = self.pending[i][1]
-            vel = self.pending[i][6]
+            captured = self.pending[i][5]
             tr, fix, flow, ms = (self.jobs[i] or self.analyze(i)).result()
             self.ms[i] += ms
             self.pending[i] = self.jobs[i] = None
             s.trackers[i] = tr
             if not perfect:
-                if fix is not None:
-                    if not s.mapped[i]:
-                        s.anchor(i, fix, tr.heading_delta)
-                        self.filters.reset(i)
-                        flow = None
-                    else:
-                        # RANSAC fits a residual rotation of the observed dot pattern.
-                        # Correct gyro drift using the frame's attitude at exposure.
-                        if tr.matches >= 9 and tr.heading_delta is not None:
-                            self.filters.correct(i, 8, tr.heading_delta, 0.019)
-                        fix = fix + vel[:2] * (t - stamp)
-                    if self.filters.correct(i, 0, fix - a.position[i, :2], 0.022, 100):
-                        s.fix_time[i] = stamp
+                if fix is not None and not s.mapped[i]:
+                    # Propagate the first map fix by the estimated local
+                    # displacement accumulated since exposure.
+                    theta = tr.heading_delta
+                    cs, sn = np.cos(theta), np.sin(theta)
+                    delta = np.array([[cs, -sn], [sn, cs]]) @ (
+                        a.position[i, :2] - captured[:2]
+                    )
+                    s.anchor(i, fix + delta, theta)
+                    self.filters.reset(i)
+                    accepted = True
+                else:
+                    heading = (
+                        tr.heading_delta
+                        if tr.matches >= 9 and fix is not None
+                        else None
+                    )
+                    accepted = self.filters.image_update(i, fix, flow, heading)
+                if accepted:
+                    s.fix_time[i] = stamp
                 else:
                     a.missed += 1
-                if flow is not None:
-                    self.filters.correct(i, 3, flow - a.velocity[i, :2], 0.075)
         if t + 1e-8 < self.next_frame[i] or self.pending[i] is not None:
             return
         self.next_frame[i] = max(t, self.next_frame[i]) + 1 / (
@@ -372,13 +380,19 @@ class Hardware:
         frame = self.image(i, frame, dt)
         self.ms[i] = (time.perf_counter() - start) * 1000
         delay = self.c["delay_ms"] * 0.001 * self.rng.uniform(0.8, 1.2)
+        # Center the pose on the exposure instead of the readout time.
+        age = min(dt, self.s.optics["shutter_ms"] * 0.001) * 0.5
+        pos = a.position[i] - age * a.velocity[i]
+        attitude = a.rotation[i] @ cv.Rodrigues(-age * a.prev_rate[i])[0]
+        if not perfect:
+            self.filters.expose(i, pos)
         self.pending[i] = (
             t + delay,
             t,
             frame,
             dt,
-            a.rotation[i].copy(),
-            a.position[i].copy(),
+            attitude,
+            pos,
             a.velocity[i].copy(),
             s.pad,
             t - s.fix_time[i] < 1,

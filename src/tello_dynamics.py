@@ -55,6 +55,11 @@ class Airframe:
         self.accel_bias = np.zeros((5, 3))
         self.missed = 0
         self.wind = np.zeros(3)
+        self.eddies = np.zeros((12, 3))
+        directions = np.arange(12) * 2.399963  # golden angle
+        self.wave_vectors = np.column_stack(
+            (np.cos(directions), np.sin(directions), .5 * np.sin(3 * directions))
+        ) * np.linspace(1.6, 5., 12)[:, None]
         self.airflow = "indoor"
         self.pack = "fresh"
         self.new_capacity = self.capacity.copy()
@@ -168,6 +173,13 @@ class Airframe:
         self.airspeed += -0.045 * self.airspeed + self.rng.normal(0, 0.045, (5, 3))
         self.elapsed += CONTROL_DT
         self.local_wind[:] = self.wind + self.airspeed
+        if getattr(self, "advanced", False):
+            # Smooth spatial modes with independent, slowly varying amplitudes.
+            # Neighboring aircraft share gusts. Distant aircraft sample different phases.
+            self.eddies *= .984
+            self.eddies += self.rng.normal(0, [.012, .012, .004], self.eddies.shape)
+            modes = np.cos(xyz @ self.wave_vectors.T + np.arange(12) * 1.71)
+            self.local_wind[:] = .3 * self.wind + self.airspeed + modes @ self.eddies
         if self.airflow == "draft":
             self.local_wind[:, 0] += 0.75 + 0.35 * np.sin(
                 self.elapsed * 1.4 + xyz[:, 1]

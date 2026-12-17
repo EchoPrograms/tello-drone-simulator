@@ -7,6 +7,7 @@ import cv2 as cv
 import numpy as np
 import glfw
 from PySide6 import QtCore as Q, QtWidgets as W, QtGui as G
+from lab_chart import TelemetryChart
 from lab_dialogs import (
     button,
     combo,
@@ -75,9 +76,7 @@ class Image(W.QLabel):
         self.setPixmap(
             pm.scaled(
                 self.size(),
-                Q.Qt.IgnoreAspectRatio
-                if getattr(self, "plot", False)
-                else Q.Qt.KeepAspectRatio,
+                Q.Qt.KeepAspectRatio,
                 Q.Qt.SmoothTransformation,
             )
         )
@@ -275,9 +274,7 @@ class Lab(W.QMainWindow):
         self.fleet.cellClicked.connect(lambda i, j: self.which.setCurrentIndex(i))
         self.which.currentIndexChanged.connect(self.fleet.selectRow)
         self.tabs.addTab(self.fleet, "Fleet")
-        self.graph = Image()
-        self.graph.plot = True
-        self.graph.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Expanding)
+        self.graph = TelemetryChart()
         self.field = combo(
             [
                 "X (m)",
@@ -351,6 +348,7 @@ class Lab(W.QMainWindow):
         self.split.setSizes([700, 170])
         self.split.setStretchFactor(0, 1)
         self.split.setStretchFactor(1, 0)
+        self.split.splitterMoved.connect(self.remember_height)
         self.tabs.currentChanged.connect(self.tab_changed)
         self.note = W.QLabel("Select a routine or start manual flight")
         self.note.setObjectName("muted")
@@ -422,6 +420,11 @@ class Lab(W.QMainWindow):
         sys.stdout = Console(sys.stdout, e.messages)
         e.start()
 
+    def remember_height(self, *_):
+        tab = self.tabs.currentIndex()
+        if tab not in (2, 7):
+            self.prefs["graph_height" if tab == 1 else "bottom"] = self.split.sizes()[1]
+
     def tab_changed(self, i):
         h = self.split.height()
         bottom = (
@@ -429,6 +432,8 @@ class Lab(W.QMainWindow):
             if i == 2
             else (self.prefs.get("bottom", 174) if i != 7 else 105)
         )
+        if i == 1:
+            bottom = self.prefs.get("graph_height", max(210, round(0.26 * h)))
         self.split.setSizes([max(250, h - bottom), bottom])
 
     def enable_fleet(self, *_):
@@ -1141,13 +1146,12 @@ class Lab(W.QMainWindow):
                 )
         elif tab == 1:
             k = self.field.currentIndex()
-            self.graph.show_rgb(
-                view.chart(
-                    self.hist,
-                    k,
-                    [j for j, w in enumerate(self.plots) if w.isChecked()],
-                    self.other.metrics[:, :, k] if self.other else (),
-                )
+            self.graph.set_samples(
+                self.hist,
+                k,
+                [j for j, w in enumerate(self.plots) if w.isChecked()],
+                self.other,
+                self.review.times[0] if self.review else 0,
             )
         elif tab == 2:
             for j, (panel, sel) in enumerate(self.views):
@@ -1511,8 +1515,7 @@ class Lab(W.QMainWindow):
         self.prefs["feeds"] = [sel.currentText() for _, sel in self.views[:5]]
         self.prefs["metric"] = self.field.currentText()
         self.prefs["control"] = self.mode.currentText()
-        if self.tabs.currentIndex() != 2:
-            self.prefs["bottom"] = self.split.sizes()[1]
+        self.remember_height()
         self.prefs["flags"] = [k for k, a in self.flags.items() if a.isChecked()]
         config.save(self.ui_path, self.prefs)
         sys.stdout = self.out

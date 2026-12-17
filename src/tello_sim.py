@@ -204,7 +204,12 @@ class SimFlight:
             return
         if optics is not None:
             self.optics=optics.copy()
-        if self.hw:self.hw.pending=[None]*5;self.hw.jobs=[None]*5
+        if self.hw:
+            self.hw.pending=[None]*5
+            self.hw.jobs=[None]*5
+            self.hw.filters.pending.fill(False)
+            self.hw.filters.flow_ticks.fill(0)
+            self.hw.filters.flow_delta.fill(0)
         previous_mode=getattr(self,"position_mode",None)
         self.position_mode=mode
         self.hfov=hfov
@@ -399,12 +404,16 @@ class SimFlight:
             self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation,gyro)
-        request = (self.target-self.air.position)*1.65
+        error_xyz=self.target-self.air.position
+        request=error_xyz*1.65
+        if self.hw:
+            request[:,:2]=error_xyz[:,:2]*self.hw.position_gain
         request *= np.minimum(1,self.speed/np.maximum(.001,np.linalg.norm(request,axis=1,keepdims=True)))
         acceleration = np.clip(4*(request-self.air.velocity),[-1.,-1.,-1.6],[1.,1.,1.6])
         if self.hw:
             # Integrate velocity error for hover thrust trim, with anti-windup.
             h=self.hw
+            acceleration[:,:2]=np.clip(h.velocity_gain*(request[:,:2]-self.air.velocity[:,:2]),-1.,1.)
             h.trim[~self.flying]=0
             h.trim[self.flying]=np.clip(h.trim[self.flying]+.035*(request-self.air.velocity)[self.flying,2],-1.5,1.5)
             acceleration[:,2]+=h.trim
@@ -527,9 +536,13 @@ class SimFlight:
     def hover_check(self):
         self.phase = "Hover check"
         self.sleep(2)
+        from tello_link import state
+        from hover_spectrum import compare
+        telemetry = []
         positions, ranges, barometers = [], [], []
         for sample in range(60):
             self.sleep(.5)
+            telemetry.append([state(self,i) for i in range(5)])
             positions.append(self.xyz.copy())
             ranges.append(self.air.range_cm.copy())
             barometers.append(self.air.barometer.copy())
@@ -549,6 +562,8 @@ class SimFlight:
             print(f"{filename} ({len(hover)} samples): range mean "
                   f"{hover['tof'].mean():.2f} cm, SD {hover['tof'].std():.2f} cm, "
                   f"barometer SD {100*hover['baro'].std():.2f} cm")
+
+            compare(hover,telemetry)
 
     def cut_motors(self, i):
         self.net.cancel(i)

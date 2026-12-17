@@ -14,6 +14,14 @@ class Filter:
         self.air = air
         self.ab = np.zeros((5, 3))
         self.gb = self.ab.copy()
+        # One camera packet can be outstanding per drone. Clone horizontal
+        # position, velocity and heading at exposure, with cross-covariance.
+        self.pending = np.zeros(5, bool)
+        self.clone = np.zeros((5, 5))
+        self.cross = np.zeros((5, 15, 5))
+        self.frame_cov = np.zeros((5, 5, 5))
+        self.flow_delta = np.zeros((5, 2))
+        self.flow_ticks = np.zeros(5, int)
         self.P = np.empty((5, 15, 15))
         self.Q = (
             np.diag(
@@ -34,6 +42,9 @@ class Filter:
                 + [0.002] * 3
             )
         )
+        self.pending[i] = False
+        self.flow_ticks[i] = 0
+        self.flow_delta[i] = 0
         self.ab[i] = 0
         self.gb[i] = 0
 
@@ -41,7 +52,14 @@ class Filter:
         a = self.air
         a.specific -= self.ab
         omega = gyro - self.gb
+        before = a.velocity[:, :2].copy()
         a.predict(omega, flying)
+        # Flow is the average velocity between exposures. Integrate the
+        # measured velocity increments to obtain end minus mean velocity.
+        self.flow_delta[flying] += (a.velocity[flying, :2] - before[flying]) * (
+            self.flow_ticks[flying, None] + 0.5
+        )
+        self.flow_ticks[flying] += 1
         for i in np.flatnonzero(flying):
             F = np.eye(15)
             F[:3, 3:6] = np.eye(3) * 0.01
@@ -51,11 +69,43 @@ class Filter:
             F[6:9, 12:] = -0.01 * np.eye(3)
             self.P[i] = F @ self.P[i] @ F.T + self.Q
 
+            if self.pending[i]:
+                self.cross[i] = F @ self.cross[i]
+
+    def expose(self, i, pos):
+        columns = [0, 1, 3, 4, 8]
+        self.cross[i] = self.P[i][:, columns]
+        self.frame_cov[i] = self.cross[i][columns]
+        self.clone[i, :2] = pos[:2]
+        self.clone[i, 2:4] = self.air.velocity[i, :2] - self.flow_delta[i] / max(
+            1, self.flow_ticks[i]
+        )
+        self.clone[i, 4] = 0.0
+        self.flow_ticks[i] = 0
+        self.flow_delta[i] = 0
+        self.pending[i] = True
+
+    def image_update(self, i, fix, flow, heading):
+        if not self.pending[i]:
+            return False
+        state = self.clone[i]
+        if heading is not None:
+            self.correct(i, 19, heading - state[4], 0.019)
+        accepted = fix is not None and self.correct(i, 15, fix - state[:2], 0.022, 100)
+        if flow is not None:
+            self.correct(i, 17, flow - state[2:4], 0.075)
+        self.pending[i] = False
+        return accepted
+
     def correct(self, i, k, residual, std, gate=25):
         # Direct position/velocity measurements select contiguous error states.
         r = np.atleast_1d(residual)
         j = slice(k, k + len(r))
         P = self.P[i]
+        if self.pending[i]:
+            C = self.cross[i]
+            P = np.block([[P, C], [C.T, self.frame_cov[i]]])
+        n = len(P)
         S = P[j, j] + np.eye(len(r)) * std**2
         if not np.isfinite(r).all() or r @ np.linalg.solve(S, r) > gate:
             return False
@@ -66,13 +116,18 @@ class Filter:
         a.velocity[i] += dx[3:6]
         a.rotation[i] = a.rotation[i] @ cv2.Rodrigues(dx[6:9])[0]
         self.ab[i] += dx[9:12]
-        self.gb[i] += dx[12:]
-        G = np.eye(15)
+        self.gb[i] += dx[12:15]
+        G = np.eye(n)
         G[6:9, 6:9] -= 0.5 * skew(dx[6:9])
-        A = np.eye(15)
+        A = np.eye(n)
         A[:, j] -= K
         cov = G @ (A @ P @ A.T + std**2 * K @ K.T) @ G.T
-        self.P[i] = (cov + cov.T) * 0.5
+        cov = (cov + cov.T) * 0.5
+        self.P[i] = cov[:15, :15]
+        if self.pending[i]:
+            self.clone[i] += dx[15:]
+            self.cross[i] = cov[:15, 15:]
+            self.frame_cov[i] = cov[15:, 15:]
         return True
 
     def height(self):

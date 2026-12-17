@@ -50,7 +50,12 @@ The Lab requires the new Qt runtime even if you already have version 1.1.
 4. Open Vision for five independent camera selectors and the map. Front video
    consumes shared simulated bandwidth while displayed. Detection marks
    saturated color regions using OpenCV. It does not classify objects.
-   Choose Telemetry to compare aircraft. Network shows the selected aircraft's
+   Choose Telemetry to compare aircraft. Drag the horizontal splitter to set
+   the chart height. Lab remembers it separately. Only checked aircraft set
+   the vertical scale. Dashed lines show a comparison flight at matching
+   elapsed times. Missing samples leave gaps.
+   Overlays → Identity shows aircraft numbers and underlines the selection.
+   Network shows the selected aircraft's
    recent messages. Events covers the fleet. Performance shows viewer FPS,
    simulated time per wall second, processing load and camera timing.
 5. Press L to land. Open Review or F10 for the last Lab recording.
@@ -191,7 +196,15 @@ Use that flag with the graphical examples to follow them exactly.
 - `./tello-sim --repo /path/to/drone-swarm-research --headless column` configures the first run without a window.
 - `./tello-sim diamond` opens MuJoCo for one cruise loop and landing.
 - `./tello-sim wave --cycles 0` repeats until the viewer closes or the simulated low-battery landing.
-- `./tello-sim --headless --hover-check --seed 42` compares 30 seconds of hover against the local CSVs.
+- `./tello-sim --headless --enhanced --hover-check --seed 42` runs a 30-second Lab hover and compares pitch/roll and horizontal speed spectra against the two September 2026 CSVs when present. Each comparison uses the corresponding short hover window, a common sample grid and a Hann window. A strongest bin alone does not demonstrate a periodic oscillation. Constant SDK velocities cannot resolve drift.
+
+Lab applies delayed camera fixes to an exposure-time estimate and propagates
+the correction through the filter. Optical flow covers the interval between
+frames. Airflow includes shared drafts and spatially varying gusts.
+Under Lab settings → Aircraft, Position gain converts horizontal position
+error to requested speed and Velocity gain converts speed error to requested
+acceleration. Both use inverse seconds. Defaults vary by aircraft and are
+illustrative tuning values, not measurements from DJI.
 - `./tello-sim square --headless --cycles 3 --seed 42` runs without wall-clock waits.
 
 ## Try the downward camera

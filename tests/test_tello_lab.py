@@ -52,6 +52,46 @@ class LabTests(unittest.TestCase):
         self.assertLess(k.P[0, 0, 0], start)
         self.assertFalse(k.correct(0, 0, [100, 10], 0.01))
 
+    def test_delayed_frame(self):
+        s, _ = setup()
+        k = s.hw.filters
+        captured = s.air.position[0].copy()
+        k.expose(0, captured)
+        s.air.position[0, 0] += 0.05
+        s.air.velocity[0, 1] += 0.1
+        # An exact observation from exposure time must not pull the drone back.
+        position = s.air.position.copy()
+        velocity = s.air.velocity.copy()
+        self.assertTrue(k.image_update(0, captured[:2], np.zeros(2), 0.0))
+        np.testing.assert_allclose(s.air.position, position)
+        np.testing.assert_allclose(s.air.velocity, velocity)
+        self.assertFalse(k.image_update(0, captured[:2], None, None))
+        k.expose(0, position[0])
+        self.assertTrue(k.image_update(0, position[0, :2] + 0.01, None, None))
+        self.assertGreater(s.air.position[0, 0], position[0, 0])
+
+    def test_spatial_wind_and_profiles(self):
+        s, _ = setup()
+        self.assertEqual(len(np.unique(s.hw.position_gain)), 5)
+        self.assertEqual(len(np.unique(s.hw.velocity_gain)), 5)
+        xyz = s.xyz.copy()
+        xyz[1] = xyz[0]
+        a = s.air
+        a.forces(xyz, s.rates, a.rotation, s.data.ctrl)
+        spatial = a.local_wind - a.airspeed
+        np.testing.assert_allclose(spatial[0], spatial[1])
+        self.assertFalse(np.allclose(spatial[0], spatial[2]))
+
+    def test_hover_spectrum(self):
+        from hover_spectrum import spectrum, describe
+
+        t = np.arange(60) * 0.5
+        x = np.column_stack((np.sin(2 * np.pi * 0.6 * t), np.zeros_like(t)))
+        freq, power = spectrum(x, 0.5)
+        self.assertAlmostEqual(freq[power.argmax()], 0.6)
+        self.assertAlmostEqual(power.sum(), 0.5, places=4)
+        self.assertEqual(describe(*spectrum(x * 0, 0.5)), "no resolved variation")
+
     def test_snapshot(self):
         with TemporaryDirectory() as tmp:
             s, _ = setup()

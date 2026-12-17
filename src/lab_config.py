@@ -93,16 +93,18 @@ def defaults(colors):
         hardware={},
     )
     for name in colors:
-        health, eff, bias, q = {
-            "RED": (0.98, 0.99, 0.001, 1),
-            "GREEN": (0.87, 0.96, 0.003, 0.94),
-            "YELLOW": (0.93, 0.98, 0.001, 0.9),
-            "BLUE": (0.82, 0.94, 0.005, 0.94),
-            "BLACK": (0.95, 0.97, 0.003, 1),
+        health, eff, bias, q, kp, kv = {
+            "RED": (0.98, 0.99, 0.001, 1, 1.34, 3.68),
+            "GREEN": (0.87, 0.96, 0.003, 0.94, 1.27, 3.34),
+            "YELLOW": (0.93, 0.98, 0.001, 0.9, 1.31, 3.51),
+            "BLUE": (0.82, 0.94, 0.005, 0.94, 1.18, 3.59),
+            "BLACK": (0.95, 0.97, 0.003, 1, 1.23, 3.45),
         }[name.split("-")[0]]
         out["hardware"][name] = dict(
             health=health,
             efficiency=eff,
+            position_gain=kp,
+            velocity_gain=kv,
             bias=bias,
             quality=q,
             age_cycles=0,
@@ -174,6 +176,8 @@ def validate(c):
     for h in c["hardware"].values():
         for key in ("efficiency", "health", "quality", "focal_scale"):
             check(h[key], 0.4, 1.3)
+        check(h["position_gain"], 0.5, 2.5)
+        check(h["velocity_gain"], 1, 6)
         check(h["mass_g"], 60, 140)
         for key in ("trim_x_mm", "trim_y_mm", "mount_deg"):
             check(h[key], -5, 5)

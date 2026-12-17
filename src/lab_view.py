@@ -46,48 +46,6 @@ def label(img, p, text, c=WHITE, size=0.49):
         )
 
 
-def chart(history, k, enabled, reference=()):
-    img = np.full((170, 950, 3), (14, 23, 34), np.uint8)
-    if not history:
-        return img
-    y = np.array([f.metrics[:, k] for f in history])
-    if not np.isfinite(y).any():
-        label(img, (20, 80), "No samples yet")
-        return img
-    low, high = np.nanmin(y), np.nanmax(y)
-    if len(reference):
-        low = min(low, np.nanmin(reference))
-        high = max(high, np.nanmax(reference))
-    for j in range(5):
-        level = 13 + j * 35
-        cv.line(img, (80, level), (940, level), (40, 55, 69))
-        label(img, (6, level + 4), f"{high - j * (high - low) / 4:.2f}", size=0.4)
-    for i in enabled:
-        for values, dim in ((y, 1.0), (reference, 0.53)):
-            if not len(values):
-                continue
-            pts = np.column_stack(
-                (
-                    np.linspace(80, 940, len(values)),
-                    153 - 140 * (values[:, i] - low) / max(0.00001, high - low),
-                )
-            )
-            for segment in np.split(pts, np.flatnonzero(~np.isfinite(pts[:, 1]))):
-                valid = segment[np.isfinite(segment[:, 1])]
-                if len(valid) > 1:
-                    cv.polylines(
-                        img,
-                        [valid.astype("i")],
-                        False,
-                        tuple(int(dim * v) for v in color(history[-1], i)),
-                        2,
-                        cv.LINE_AA,
-                    )
-    label(img, (80, 168), f"{history[0].t:.1f} s", size=0.4)
-    label(img, (866, 168), f"{history[-1].t:.1f} s", size=0.4)
-    return img
-
-
 def overlay(img, f, project, history, flags, index):
     def line(a, b, c=WHITE, w=1):
         a, b = project(a), project(b)
@@ -101,8 +59,16 @@ def overlay(img, f, project, history, flags, index):
         col = color(f, i)
         e = f.est[i]
         if "Identity" in flags:
-            cv.circle(img, xy, 13 if i == index else 7, col, 2, cv.LINE_AA)
-            label(img, (xy[0] + 10, xy[1] - 10), str(i + 1), col)
+            # Keep the aircraft silhouette clear, including in close-up views.
+            edges = [project(p + axis) for axis in np.eye(3) * 0.105]
+            gap = max([14] + [abs(q[0] - xy[0]) + 5 for q in edges if q])
+            x = xy[0] + gap
+            if x + 13 >= img.shape[1]:
+                x = xy[0] - gap - 11
+            y = max(15, xy[1] - 9)
+            label(img, (x, y), str(i + 1), col, 0.46)
+            if i == index:
+                cv.line(img, (x, y + 4), (x + 9, y + 4), col, 2, cv.LINE_AA)
         if "Estimate" in flags and f.mapped[i] and project(e):
             cv.drawMarker(img, project(e), CYAN, cv.MARKER_CROSS, 15, 2)
             line(e, p, CYAN)
