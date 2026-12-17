@@ -64,14 +64,14 @@ CATEGORIES = {
     "Graphics": ["quality", "video_width", "video_fps", "video_quality"],
     "Physics": ["physics_hz", "motor_lag", "drag", "wake", "surface", "bounce", "wear"],
     "Sensors": ["reflectivity", "sunlight", "noise", "delay_ms"],
-    "Computer Vision": ["camera_fps", "rolling_ms", "dirt", "drop", "video_ms"],
+    "Computer vision": ["camera_fps", "rolling_ms", "dirt", "drop", "video_ms"],
     "Lighting": ["overhead", "window"],
     "Environment": ["airflow", "snap"],
     "Communication": ["bandwidth", "buffer", "network"],
     "Battery": ["ambient"],
     "Safety": ["watchdog"],
     "Recording": ["record_video"],
-    "Keyboard & Controller": ["controller_gain", "deadzone"],
+    "Keyboard & controller": ["controller_gain", "deadzone"],
 }
 HELP = dict(
     snap="Metres per grid step. Zero disables snap.",
@@ -112,8 +112,8 @@ def settings(c):
         aircraft = cat.split("  /  ")[-1]
         obj = data["hardware"].get(aircraft, data)
         base = orig["hardware"].get(aircraft, orig)
-        title = W.QLabel(cat.upper())
-        title.setStyleSheet("color:#5fe2ce;padding:8px;font-weight:bold")
+        title = W.QLabel(cat)
+        title.setObjectName("heading")
         form.addWidget(title)
         for k in keys:
             val = obj[k]
