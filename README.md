@@ -1,13 +1,9 @@
 # Tello Simulator
 
+https://github.com/user-attachments/assets/6e29b364-2242-465f-8af3-e95feae56881
+
 Fly five simulated Tello drones in MuJoCo with a downward camera, OpenCV
 position tracking and formation scripts from your own drone-swarm-research checkout.
-
-**Arrow flight** · 30 seconds · [Download MP4](docs/media/arrow.mp4) · [GIF preview](docs/media/flight.gif)
-
-Follow the five aircraft from takeoff through formation entry, turns and landing. Colored trails show their simulated paths.
-
-https://github.com/user-attachments/assets/6e29b364-2242-465f-8af3-e95feae56881
 
 ## Quick start
 
@@ -38,10 +34,6 @@ routine layouts. Bare `--headless` retains the baseline flight model. Use
 The Lab requires the new Qt runtime even if you already have version 1.1.
 
 ### Inside Tello Lab
-
-**Lab walkthrough** · 26 seconds · [Download MP4](docs/media/lab.mp4)
-
-See the fleet inspector, switch to the five downward cameras at 0:05, compare position errors at 0:12 and follow the red drone at 0:19.
 
 https://github.com/user-attachments/assets/eca97986-22fa-4ec1-91ba-042cac3efaa9
 
