@@ -1,6 +1,6 @@
 # Tello Simulator
 
-https://github.com/user-attachments/assets/6e29b364-2242-465f-8af3-e95feae56881
+https://github.com/user-attachments/assets/52db66f0-bc52-44fe-b7b9-8e82de86105c
 
 Fly five simulated Tello drones in MuJoCo with a downward camera, OpenCV
 position tracking and formation scripts from your own drone-swarm-research checkout.
@@ -35,7 +35,7 @@ The Lab requires the new Qt runtime even if you already have version 1.1.
 
 ### Inside Tello Lab
 
-https://github.com/user-attachments/assets/eca97986-22fa-4ec1-91ba-042cac3efaa9
+https://github.com/user-attachments/assets/d972ef73-9b22-43c3-aef9-b91c89c5ff81
 
 ![Follow view centered on the red Tello with its processed downward camera on the right and five live aircraft readings below](docs/media/fleet.png)
 

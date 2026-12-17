@@ -5,6 +5,10 @@ use WSL2 with a Linux checkout or cross-compile from Linux. Run commands
 at the repository root. Builds download CPython and the pinned binary
 packages in requirements.txt using uv. No drone repository is needed to build.
 
+The demo MP4s use Git LFS. Install Git LFS before cloning, or run
+`git lfs install --local` and `git lfs pull` in an existing checkout.
+The portable archives include the videos and need no Git LFS installation.
+
 ## Lab runtime
 
 Build both runtimes from scratch when upgrading from v1.1.0. The new desktop
