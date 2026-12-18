@@ -76,6 +76,7 @@ def theme(light):
     QTabBar::tab:selected {background:$field;color:$text;border-bottom:2px solid $focus;}
     QTabWidget::pane {border:0;}
     QListWidget,QTableWidget,QPlainTextEdit {background:$field;border:0;selection-background-color:$selected;selection-color:white;alternate-background-color:$base;}
+    QListWidget,QTableWidget {border:1px solid transparent;}
     QHeaderView::section {background:$base;color:$dim;border:0;padding:3px 6px;border-right:1px solid $line;}
     QListWidget::item {padding:5px 6px;}
     QLabel#heading {max-height:20px;font-weight:600;padding:2px 0;}
