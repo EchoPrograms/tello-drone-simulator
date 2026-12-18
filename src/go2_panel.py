@@ -1,6 +1,7 @@
 """Lab Go2 workstation. Qt owns OpenGL, input and the SSH process."""
 
 import os
+from copy import copy
 import struct
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,12 +18,21 @@ from go2_sensors import plan, scan
 from go2_terminal import Terminal
 from lab_dialogs import button, combo, row
 from lab_style import toolbar
+import lab_render_jobs as rendering
 
 KEYS = "WASDQE"
 
-# A single bounded lane for sensor computation. The UI always consumes the
-# result before returning to the event loop and loading another scene.
+# LiDAR runs alongside camera readback. The owning job always waits for
+# this helper before releasing the detached sensor pose.
 _SENSOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="go2-sensor")
+
+
+def _sample_time(previous, now, period):
+    # Carry timer quantisation into the next deadline, e.g. alternate
+    # four and five ticks at 45 Hz for a 10 Hz sensor. Rebase after idle.
+    if now - previous >= 2 * period:
+        return now
+    return previous + period
 
 
 def _encode(rgb):
@@ -38,9 +48,60 @@ def _sample_lidar(model, data, count, size):
     return pts, preview
 
 
+def _capture(model, pose, camera, detail, rgb_sample, scan_sample, count, size,
+             scan_needed, streaming, threaded):
+    scan_job = None
+    if scan_needed:
+        scan_job = _SENSOR.submit(_sample_lidar, model, pose, count, size)
+    try:
+        if camera is not None:
+            rgb = rendering.raster(camera) if threaded else camera.render()
+            gain = min(4.0, 110.0 / max(1.0, float(rgb[::12, ::12].mean())))
+            rgb = cv2.convertScaleAbs(rgb, alpha=gain)
+            rgb.flags.writeable = False
+            rgb_sample = detail, rgb, None
+        if streaming and rgb_sample[2] is None:
+            rgb_sample = detail, rgb_sample[1], _encode(rgb_sample[1])
+    finally:
+        if scan_job is not None:
+            scan_sample = (count, size), scan_job.result()
+    return rgb_sample, scan_sample
+
+
+class SensorLane(Q.QObject):
+    ready = Q.Signal(object)
+
+    def __init__(self, lab):
+        super().__init__(lab)
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="head-camera")
+        self.ready.connect(self.finish, Q.Qt.QueuedConnection)
+        self.pending = None
+
+    def submit(self, args, publish):
+        job = self.worker.submit(_capture, *args)
+        self.pending = job, publish
+        job.add_done_callback(self.ready.emit)
+
+    @Q.Slot(object)
+    def finish(self, job):
+        if self.pending and job is self.pending[0]:
+            _, publish = self.pending
+            self.pending = None
+            publish(job.result())
+
+    def drain(self):
+        if self.pending:
+            self.finish(self.pending[0])
+
+    def close(self):
+        self.drain()
+        self.worker.shutdown()
+
+
 class Panel:
     def __init__(self, lab, Image, column):
         self.lab = lab
+        self.sensor_lane = SensorLane(lab)
         self.engine = e = lab.engine
         self.guest = e.guest = Guest(e)
         self.guest.start()
@@ -403,8 +464,12 @@ class Panel:
         if not video and not laser:
             return
 
-        # Render.load clears both caches for every distinct scene. Camera
-        # detail, scan density and panel size can change while paused.
+        # There is at most one unfinished sensor sample. If processing
+        # falls behind, wait at the next sample deadline rather than drop
+        # a measurement or reuse a scene still owned by another thread.
+        lane = getattr(self, "sensor_lane", None)
+        if lane is not None:
+            lane.drain()
         detail = tuple(r.options.geomgroup)
         fresh = video and (r.rgb_sample is None or r.rgb_sample[0] != detail)
         if fresh:
@@ -412,56 +477,47 @@ class Panel:
                 r.go2_rgb = mj.Renderer(r.model, 720, 1280)
             r.go2_rgb.update_scene(r.data, "go2_rgb", scene_option=r.options)
             r.go2_rgb.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = False
-
-        scan_job = None
+        if video:
+            self.last_video = _sample_time(self.last_video, now, 1 / int(self.rate.currentText()))
+        count, size = None, None
         if laser:
-            self.last_scan = now
+            self.last_scan = _sample_time(self.last_scan, now, 0.1)
             count = int(self.density.currentText())
-            size = (
-                (int(self.span.currentText()), self.lidar.width(), self.lidar.height())
-                if active
-                else None
-            )
-            if r.scan_sample is None or r.scan_sample[0] != (count, size):
-                # update_scene has finished reading the detached pose. OpenGL
-                # uses its own scene while ray casting reads the pose.
-                scan_job = _SENSOR.submit(_sample_lidar, r.model, r.data, count, size)
+            if active:
+                size = int(self.span.currentText()), self.lidar.width(), self.lidar.height()
+        scan_needed = laser and (r.scan_sample is None or r.scan_sample[0] != (count, size))
+        threaded = lane is not None and (not fresh or rendering.transferable(r.go2_rgb))
+        if threaded and fresh:
+            glfw.make_context_current(None)
+        pose = copy(r.data) if threaded and scan_needed else r.data
+        args = (r.model, pose, r.go2_rgb if fresh else None, detail, r.rgb_sample,
+                r.scan_sample, count, size, scan_needed, video and streaming, threaded)
 
-        jpeg_job = None
-        try:
-            if video:
-                self.last_video = now
-                if fresh:
-                    rgb = r.go2_rgb.render()
-                    gain = min(4.0, 110.0 / max(1.0, float(rgb[::12, ::12].mean())))
-                    rgb = cv2.convertScaleAbs(rgb, alpha=gain)
-                    rgb.flags.writeable = False
-                    r.rgb_sample = detail, rgb, None
-                _, rgb, jpeg = r.rgb_sample
-                if streaming and jpeg is None:
-                    jpeg_job = _SENSOR.submit(_encode, rgb)
+        def publish(samples):
+            rgb_sample, scan_sample = samples
+            if r.loaded is f:
+                r.rgb_sample, r.scan_sample = samples
+            if laser and self.laser.isChecked():
+                pts, preview = scan_sample[1]
+                if active:
+                    self.hits.setText(f"{len(pts)} hits")
+                    self.lidar.show_rgb(preview)
+                if self.guest.connected:
+                    self.guest.frames[b"L"] = struct.pack("<d", f.t) + pts.tobytes()
+            if video and self.camera.isChecked():
+                _, rgb, jpeg = rgb_sample
                 if active:
                     self.rgb.show_rgb(rgb)
-        finally:
-            if scan_job is not None:
-                r.scan_sample = (count, size), scan_job.result()
+                if streaming and self.guest.connected:
+                    self.guest.frames[b"V"] = jpeg.tobytes()
 
-        if laser:
-            pts, preview = r.scan_sample[1]
-            if active:
-                self.hits.setText(f"{len(pts)} hits")
-                self.lidar.show_rgb(preview)
-            if self.guest.connected:
-                self.guest.frames[b"L"] = struct.pack("<d", f.t) + pts.tobytes()
-        if video and streaming:
-            if jpeg_job is not None:
-                jpeg = jpeg_job.result()
-                r.rgb_sample = detail, rgb, jpeg
-            # The transport identifies samples by object identity. Publish
-            # a new packet at every deadline even for an unchanged pose.
-            self.guest.frames[b"V"] = jpeg.tobytes()
+        if threaded and (fresh or scan_needed or (video and streaming and r.rgb_sample[2] is None)):
+            lane.submit(args, publish)
+        else:
+            publish(_capture(*args))
 
     def close(self):
+        self.sensor_lane.close()
         self.guest.stop.set()
         self.guest.join(1)
         self.terminal.disconnect()

@@ -1,5 +1,63 @@
 # Go2 performance measurements
 
+## Power-saving profile and frame delivery
+
+The reference was commit `415007c` on the earlier performance profile. The laptop reported `quiet` and CPU preference `power` during the new tests. AC was online and the battery reported `Not charging`. These numbers describe the power-saving profile. An unplugged battery run could differ.
+
+| Measurement | Earlier performance profile | Updated quiet profile | Ratio of old to new time |
+| --- | ---: | ---: | ---: |
+| Lab draw callback, median | 10.10 ms | 1.37 ms | 7.37× |
+| Lab draw callback, p95 | 22.53 ms | 3.01 ms | 7.49× |
+| GUI timer gap, p95 | 24.64 ms | 9.70 ms | 2.54× |
+| Longest GUI timer gap | 183.17 ms | 20.72 ms | 8.84× |
+| Forward replay seek, median | 0.0735 ms | 0.0317 ms | 2.32× |
+| Reverse replay seek, median | 0.0839 ms | 0.0071 ms | 11.82× |
+| Telemetry snapshot, median | 0.0267 ms | 0.0229 ms | 1.17× |
+| Walking physics, 100 ms simulated, median | 11.22 ms | 10.69 ms | 1.05× |
+| Five aircraft and walking Go2 | 1.616 s | 1.939 s | 0.83× |
+| Docking flight | 1.988 s | 2.181 s | 0.91× |
+| Synchronous 6,400-ray scan, median | 1.88 ms | 1.93 ms | 0.97× |
+| Fresh RGB, JPEG, LiDAR and display, median | 10.56 ms | 8.72 ms | 1.21× |
+| Synchronous viewport render, median | 1.72 ms | 4.21 ms | 0.41× |
+
+**The 2× target across workloads remains unmet.** The profile attributed 34 ms per 300 steps to MuJoCo's step function alone, about 5.67 ms per 100 ms simulated at 500 Hz. The target for the whole walking loop was 5.61 ms. The timestep, solver, contacts, camera resolution and shutter samples are unchanged.
+
+### Reading the UI timings
+
+The fixed-rate probe requests 45 FPS at 1440 × 900, follows Go2 on Patrol, displays the RGB and LiDAR panes and enables three trails, identities and warnings. After two seconds of warmup it times about twelve seconds of Qt event processing. A 4 ms timer measures event loop availability. The viewport interval measures time between completed pixmap submissions. Actual compositor scanout and physical input latency are outside the probe. The 22.22 ms threshold applies to UI work. A 10 Hz sensor normally has a 100 ms interval.
+
+In a same-profile control run with the original code, 41 timer gaps exceeded 22.22 ms and the longest viewport interval was 138.25 ms. The updated fixed-rate run had zero such timer gaps. Its median viewport interval was 21.68 ms, p95 was 31.21 ms and the maximum was 38.66 ms. The earlier performance-mode run had 90 over-budget timer gaps. The callback speedup includes moving work to background threads. It does not multiply the GPU frame rate.
+
+The desktop transfers one detached live GLFW scene at a time to the viewport worker. The GUI owns widgets and camera selection. Go2 uses a separate camera worker and a detached LiDAR pose. The next sensor deadline drains any unfinished sample before reusing its renderer. Only redundant observer requests can be skipped. Replay, export, comparison, first-person feeds and non-GLFW contexts retain synchronous rendering. Script scans and power-profile reads use a separate worker. Automatic pacing requires sustained pressure before backing off. Explicit Power saver retains its cap.
+
+### Automatic mode on the quiet profile
+
+Three additional runs after moving firmware reads off the GUI thread and requiring 200 ms of sustained overload produced the following results. Each run ended at approximately 45.5 FPS on the Lab counter. This counter samples a short interval. The interval percentiles include the full measurement window.
+
+| Run | Draw p95 | Viewport interval p95 | Worst viewport interval | Worst timer gap | Timer gaps above 22.22 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.87 ms | 31.29 ms | 38.71 ms | 20.98 ms | 0 / 2,591 |
+| 2 | 2.87 ms | 31.33 ms | 38.90 ms | 23.02 ms | 1 / 2,555 |
+| 3 | 2.91 ms | 30.41 ms | 39.75 ms | 20.53 ms | 0 / 2,582 |
+
+The viewport can still exhibit jitter. Before the final pacing adjustment, one Automatic run reached 103 ms between frames. These short probes cannot rule out longer stalls under sustained load.
+
+### Reproduce locally
+
+Run one workload at a time with the same GPU driver, power profile, repository revision and runtime. The UI probe uses a temporary run directory and does not connect to the normal SDK guest. Compare multiple runs because scheduling, thermal limits and other GPU clients affect the tails.
+
+```sh
+./tools/go2-python tools/go2_ui_bench.py
+./tools/go2-python tools/go2_ui_bench.py --automatic
+./tools/go2-python tools/go2_bench.py --render --profile --dock
+./tools/go2-python tools/go2_workloads.py
+./tools/go2-python tools/go2_workloads.py --verify
+./tools/go2-python tools/go2_validate.py
+./tools/go2-python -m unittest discover -s tests
+```
+
+The verification digests matched the reference for physics, docking, swarm state and downward images, RGB, LiDAR, overlays, recorded telemetry seeks and sensor packets. These checks cover the seeded scenarios. They do not establish hardware equivalence.
+
 ## Active swarm, Go2 instruments and replay
 
 The baseline for this pass is `6f40363`. The 20× target was exceeded for adjacent replay steps. Live simulation remains below that target.

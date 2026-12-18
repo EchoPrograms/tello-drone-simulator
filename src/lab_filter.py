@@ -68,17 +68,21 @@ class Filter:
         a = self.air
         a.specific -= self.ab
         omega = gyro - self.gb
+        active = np.flatnonzero(flying)
+        if not len(active):
+            # Grounded aircraft still integrate their IMU history.
+            a.predict(omega, flying)
+            return
         before = a.velocity[:, :2].copy()
         a.predict(omega, flying)
         # Flow is the average velocity between exposures. Integrate the
         # measured velocity increments to obtain end minus mean velocity.
-        self.flow_delta[flying] += (a.velocity[flying, :2] - before[flying]) * (
-            self.flow_ticks[flying, None] + 0.5
+        all_active = len(active) == len(flying)
+        rows = slice(None) if all_active else active
+        self.flow_delta[rows] += (a.velocity[rows, :2] - before[rows]) * (
+            self.flow_ticks[rows, None] + 0.5
         )
-        self.flow_ticks[flying] += 1
-        active = np.flatnonzero(flying)
-        if not len(active):
-            return
+        self.flow_ticks[rows] += 1
         if len(active) == 1:
             # Avoid array gathers and batch construction for single-drone flights.
             i = active[0]
@@ -94,12 +98,12 @@ class Filter:
         # Batch the independent 15-state predictions without mixing aircraft
         # or advancing inactive filters. Keep the same multiplication order.
         F = np.broadcast_to(_TRANSITION, (len(active), 15, 15)).copy()
-        R = -0.01 * a.rotation[active]
-        F[:, 3:6, 6:9] = R @ skew_batch(a.specific[active])
+        R = -0.01 * a.rotation[rows]
+        F[:, 3:6, 6:9] = R @ skew_batch(a.specific[rows])
         F[:, 3:6, 9:12] = R
-        F[:, 6:9, 6:9] -= 0.01 * skew_batch(omega[active])
-        self.P[active] = F @ self.P[active] @ F.swapaxes(1, 2) + self.Q
-        pending = self.pending[active]
+        F[:, 6:9, 6:9] -= 0.01 * skew_batch(omega[rows])
+        self.P[rows] = F @ self.P[rows] @ F.swapaxes(1, 2) + self.Q
+        pending = self.pending[rows]
         if pending.any():
             ids = active[pending]
             self.cross[ids] = F[pending] @ self.cross[ids]

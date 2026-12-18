@@ -466,6 +466,26 @@ class SimFlight:
             self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation,gyro)
+        if not self.flying.any():
+            # Disarmed motors receive zero demand. Residual shaft load,
+            # battery sag, startup noise and contact damage still evolve.
+            if self.hw:
+                self.hw.trim.fill(0)
+            demand = None
+        else:
+            demand = self.motor_demand(gyro)
+        shaft_load = (self.hw.rpm/self.hw.base_rpm)**2 if self.hw else None
+        self.power = self.air.motors(demand, self.data.ctrl[:20], shaft_load)
+        self.power[~self.flying] = 0
+        self.damage.apply(self.power,self.data.time)
+        self.data.xfrc_applied[1:6,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl[:20])
+        if self.hw:
+            self.data.xfrc_applied[1:6,3:] = self.air.wake_torque
+            self.hw.effects(rotation)
+        minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
+        self.closest = min(self.closest,minimum)
+
+    def motor_demand(self, gyro):
         error_xyz=self.target-self.air.position
         request=error_xyz*1.65
         if self.hw:
@@ -496,17 +516,7 @@ class SimFlight:
             fade = np.clip((6 - beam[near]) / 5, 0., 1.)
             thrust[near] *= 1 - .29 * fade
             self.hw.trim[near] *= 1 - .5 * fade
-        demand = np.column_stack((thrust,torque)) @ MIX.T
-        shaft_load = (self.hw.rpm/self.hw.base_rpm)**2 if self.hw else None
-        self.power = self.air.motors(demand, self.data.ctrl[:20], shaft_load)
-        self.power[~self.flying] = 0
-        self.damage.apply(self.power,self.data.time)
-        self.data.xfrc_applied[1:6,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl[:20])
-        if self.hw:
-            self.data.xfrc_applied[1:6,3:] = self.air.wake_torque
-            self.hw.effects(rotation)
-        minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
-        self.closest = min(self.closest,minimum)
+        return np.column_stack((thrust,torque)) @ MIX.T
 
     def sleep(self, seconds):
         if seconds < 0 or not np.isfinite(seconds):

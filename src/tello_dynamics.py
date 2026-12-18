@@ -254,6 +254,10 @@ class Airframe:
         drop = current * self.resistance * (1 + 0.35 * (1 - self.charge))
         self.sag += (1 - np.exp(-CONTROL_DT / 0.8)) * (0.24 * drop - self.sag)
         self.volts = np.maximum(2.8, ocv - 0.76 * drop - self.sag)
+        if demand is None:
+            # Advance the same noise stream as an armed controller.
+            self.rng.normal(1, 0.003, (5, 4))
+            return np.zeros((5, 4))
         available = 0.42 * (self.volts[:, None] / 4.35) ** 2
         throttle = np.round(512 * np.sqrt(np.clip(demand / available, 0, 1))) / 512
         thrust = available * throttle**2 * self.gain * self.rng.normal(1, 0.003, (5, 4))

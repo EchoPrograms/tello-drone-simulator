@@ -48,6 +48,8 @@ class Playback:
         # Preserve file order for stitched or edited logs with backward jumps.
         self._ordered = all(a <= b for a, b in zip(self._event_times, self._event_times[1:]))
         self._window = {}
+        self._telemetry = {}
+        self.has_video = (self.path / "video").is_dir()
         self.metrics = np.genfromtxt(
             self.path / "metrics.csv", delimiter=",", skip_header=1, ndmin=2
         )
@@ -80,6 +82,27 @@ class Playback:
     def get(self, j, video=True):
         import copy
 
+        # Share detached telemetry with history and adjacent reverse seeks.
+        # Video always gets separate trackers so annotations cannot leak.
+        f = self._telemetry.get(j)
+        if f is None:
+            f = self._read_frame(j)
+            if len(self._telemetry) >= 224:
+                del self._telemetry[next(iter(self._telemetry))]
+            self._telemetry[j] = f
+        if video and self.has_video:
+            f = copy.copy(f)
+            f.track = [copy.copy(a) for a in f.track]
+            for i, tr in enumerate(f.track):
+                p = self.path / "video" / f"{j}-{i}.jpg"
+                if p.exists():
+                    tr.frame = cv.imread(str(p), 0)
+                    tr.state = "Recorded"
+        return f
+
+    def _read_frame(self, j):
+        import copy
+
         f = copy.copy(self.base)
         t, mat, phase, q, est, rot, bat, flying, ctrl, damage, mapped = self.frames[j]
         f.t = t
@@ -101,12 +124,6 @@ class Playback:
                 setattr(f, key, np.array(info[key]))
             for tr, details in zip(f.track, info["tracking"]):
                 tr.state, tr.matches = details
-        if video:
-            for i, tr in enumerate(f.track):
-                p = self.path / "video" / f"{j}-{i}.jpg"
-                if p.exists():
-                    tr.frame = cv.imread(str(p), 0)
-                    tr.state = "Recorded"
         return f
 
     def export(self, renderer, flags):

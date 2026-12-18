@@ -44,6 +44,13 @@ def _optics(focal, rolling_ms):
     return x[:1].copy(), y[:, :1].copy(), 160 + x * scale, 120 + y * scale, time, 1 - 0.19 * r
 
 
+_DOG_FACES = [
+    (np.array([[x + dx * width, dy * depth, z]
+               for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]), gray)
+    for x, z, width, depth, gray in ((0, .06, .22, .10, 65), (.27, .05, .07, .055, 38))
+]
+
+
 class Hardware:
     def __init__(self, s, config, seed):
         self.s = s
@@ -276,8 +283,8 @@ class Hardware:
         v = v0 + x * yaw - vel[1] * f * time
         img = cv.remap(
             image,
-            u.astype("f"),
-            v.astype("f"),
+            u.astype("f", copy=False),
+            v.astype("f", copy=False),
             cv.INTER_LINEAR,
             borderMode=cv.BORDER_REPLICATE,
         ).astype("f")
@@ -340,10 +347,7 @@ class Hardware:
             # Occlude the pad in the synthetic grayscale camera using the
             # moving trunk and head. No dog pose goes to the estimator.
             base = s.data.body("base_link")
-            for offset, half, gray in [([0,0,.06],[.22,.10],65),
-                                       ([.27,0,.05],[.07,.055],38)]:
-                corners = np.array([offset + np.array([dx*half[0],dy*half[1],0])
-                                    for dx,dy in ((-1,-1),(1,-1),(1,1),(-1,1))])
+            for corners, gray in _DOG_FACES:
                 poly = project(corners @ base.xmat.reshape(3,3).T + base.xpos)
                 if poly is not None:
                     cv.fillConvexPoly(img, poly, gray)

@@ -239,11 +239,14 @@ class Render:
         self.last = np.full(5, -9.0)
 
     def close(self):
-        if self.go2_rgb:
-            self.go2_rgb.close()
-        if self.video:
-            self.video.close()
-        self.renderer.close()
+        for renderer in (self.go2_rgb, self.video, self.renderer):
+            if renderer is not None:
+                # Workers release the context before shutdown. Free the GL
+                # resources in their own context, even after a view switch.
+                context = getattr(renderer, "_gl_context", None)
+                if context is not None:
+                    context.make_current()
+                renderer.close()
 
     def load(self, f):
         # Lab snapshots are detached and immutable. The same object remains
@@ -299,9 +302,9 @@ class Render:
             backdrop.emission = 1
             scene.ngeom += 1
 
-    def preview_frame(self, f, history, flags, index):
+    def view_key(self, flags, index):
         camera = self.cam
-        key = (
+        return (
             tuple(camera.lookat),
             camera.distance,
             camera.azimuth,
@@ -312,6 +315,9 @@ class Render:
             frozenset(flags),
             index,
         )
+
+    def preview_frame(self, f, history, flags, index):
+        key = self.view_key(flags, index)
         if self.preview is None or self.preview[0] != key:
             img, project = self.view(f)
             overlay(img, f, project, history, flags, index)
@@ -320,6 +326,10 @@ class Render:
         return self.preview[1:]
 
     def view(self, f):
+        project = self.prepare_view()
+        return self.renderer.render(), project
+
+    def prepare_view(self):
         self.options.geomgroup[5] = int(
             self.cam.distance < 2.5 or self.c["quality"] == "Fine"
         )
@@ -365,7 +375,7 @@ class Render:
             return np.clip(uv, -5000, 5000).astype(np.int32), valid
 
         project.batch = batch
-        return r.render(), project
+        return project
 
     def feed(self, f, i, engine):
         c = self.c

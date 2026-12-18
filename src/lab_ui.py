@@ -2,6 +2,7 @@
 
 import json, sys, time, traceback, copy
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cv2 as cv
 import numpy as np
@@ -20,6 +21,7 @@ from lab_dialogs import (
     script,
 )
 import lab_config as config
+import lab_render_jobs as rendering
 import lab_study as study
 import lab_interfaces as interfaces
 import lab_view as view
@@ -147,6 +149,8 @@ class Lab(W.QMainWindow):
         self.engine = e = Engine(flight, args, names, run)
         self.hist = deque(maxlen=150)
         self.renderer = None
+        self.views_worker = rendering.RenderLane(self, self.show_preview)
+        self.displayed = None
         self.camera_views = {}
         self.f = None
         self.project = None
@@ -475,6 +479,8 @@ class Lab(W.QMainWindow):
         self.timer.setTimerType(Q.Qt.PreciseTimer)
         self.timer.timeout.connect(self.draw)
         self.timer.start(round(1000 / self.c["render_fps"]))
+        self.source_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="source")
+        self.source_job = None
         self.watcher = Q.QTimer(self)
         self.watcher.timeout.connect(self.watch)
         self.watcher.start(4500)
@@ -930,7 +936,7 @@ class Lab(W.QMainWindow):
         dist, i = min(
             (
                 (np.linalg.norm(p - self.project(x)), j)
-                for j, x in enumerate(self.f.pos)
+                for j, x in enumerate((self.displayed or self.f).pos)
                 if self.project(x) is not None
             ),
             default=(999, 0),
@@ -1142,7 +1148,26 @@ class Lab(W.QMainWindow):
             return result
         return entry[1]
 
+    def show_preview(self, frame, mode, result):
+        if self.mode3.currentText() != mode or self.review:
+            return False
+        image, shape, project, elapsed = result
+        self.viewport._source = None
+        self.viewport.shape = shape
+        self.viewport.setPixmap(G.QPixmap.fromImage(image))
+        self.displayed, self.project = frame, project
+        self.frames += 1
+        self.pacer.sample(elapsed)
+        return True
+
     def present(self, f, r, flags, i):
+        mode = self.mode3.currentText()
+        if (not self.review and not self.top and mode not in ("First person", "Compare")
+                and rendering.transferable(r.renderer)):
+            self.views_worker.submit(r, f, self.hist, flags, i, self.viewport.size(), mode)
+            return False
+        self.views_worker.drain()
+        self.displayed = f
         if self.top:
             img, self.project = self.map(f, flags)
         elif self.mode3.currentText() == "First person":
@@ -1213,6 +1238,9 @@ class Lab(W.QMainWindow):
             or self.renderer.model is not f.model
             or (not self.review and self.f and f.t < self.f.t)
         ):
+            self.views_worker.drain()
+            if self.robot:
+                self.robot.sensor_lane.drain()
             if self.renderer:
                 self.renderer.close()
             prior = self.renderer.cam if self.renderer else None
@@ -1262,8 +1290,10 @@ class Lab(W.QMainWindow):
             self.robot.draw(r,f,now)
         # Sensor capture and input above run on every tick. First-person
         # video is also a radio consumer, so never gate its sampling.
-        due = self.pacer.due(now, self.c["render_fps"],
-                            self.prefs.get("pacing", "Automatic"), e.load)
+        pacing = self.prefs.get("pacing", "Automatic")
+        if pacing == "Automatic":
+            self.pacer.poll_profile(now, self.source_worker)
+        due = self.pacer.due(now, self.c["render_fps"], pacing, e.load)
         if due or self.mode3.currentText() == "First person":
             start = time.monotonic()
             if self.present(f, r, flags, i):
@@ -1522,6 +1552,7 @@ class Lab(W.QMainWindow):
 
     def export(self):
         if self.review:
+            self.views_worker.drain()
             self.review.export(
                 self.renderer, {k for k, v in self.flags.items() if v.isChecked()}
             )
@@ -1730,27 +1761,21 @@ class Lab(W.QMainWindow):
         )
 
     def watch(self):
-        rev = study.revision()
-        if rev != self.src:
+        if self.source_job is None:
+            self.source_job = self.source_worker.submit(study.changes_since, self.src)
+        if not self.source_job.done():
+            self.watcher.setInterval(100)
+            return
+        job, self.source_job = self.source_job, None
+        self.watcher.setInterval(4500)
+        try:
+            self.src, messages = job.result()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.engine.messages.append(f"Repository scan failed: {exc}")
+            return
+        if messages:
             self.changed = True
-            old = self.src["sha256"]
-            self.src = rev
-            changes = sorted(
-                k
-                for k in set(old) | set(rev["sha256"])
-                if old.get(k) != rev["sha256"].get(k)
-            )
-            self.engine.messages.append(
-                "Source changed. Reload for imported modules. " + ", ".join(changes)
-            )
-            for name in changes:
-                if name in rev["sha256"]:
-                    try:
-                        self.engine.messages.append(
-                            name + "  " + " ".join(study.options(repository() / name))
-                        )
-                    except (OSError, SyntaxError) as ex:
-                        self.engine.messages.append(str(ex))
+            self.engine.messages.extend(messages)
             if self.auto:
                 self.run_batch()
 
@@ -1784,9 +1809,11 @@ class Lab(W.QMainWindow):
         W.QApplication.instance().removeEventFilter(self)
         self.clear_controls()
         self.timer.stop()
+        self.views_worker.close()
         if self.robot:
             self.robot.close()
         self.watcher.stop()
+        self.source_worker.shutdown(wait=False, cancel_futures=True)
         self.engine.post("quit")
         self.engine.join(3)
         if self.child and self.child.state() != Q.QProcess.NotRunning:

@@ -217,11 +217,19 @@ class Go2:
         goal = motion.velocity(self, state.tick)
         if goal is None:
             goal = (*MODES.get(self.mode, (0, 0)), 0)
-        self.drive += np.clip(goal - self.drive, -3 * self.dt, 3 * self.dt)
-        speed, yaw, lateral = self.drive
+        # Three scalar rate limits at 500 Hz. Keep the same subtraction,
+        # clipping and addition order without temporary numpy arrays.
+        limit = 3 * self.dt
+        for i, current in enumerate(self.drive.tolist()):
+            delta = float(goal[i]) - current
+            self.drive[i] = current + (limit if delta > limit else
+                                       -limit if delta < -limit else delta)
+        speed, yaw, lateral = self.drive.tolist()
         lift = min(1, 3 * (abs(speed) + abs(yaw) + abs(lateral)))
+        stride = 0.136 * speed + 0.041 * lift + 0.012 * min(1, max(0, 5 * speed))
+        elapsed = (state.tick - self.started) / 1000
         hand = (
-            motion.handstand(state, (state.tick - self.started) / 1000)
+            motion.handstand(state, elapsed)
             if self.mode == "Handstand"
             else None
         )
@@ -235,12 +243,7 @@ class Go2:
                 if not swing
                 else -0.5 + swing * swing * (3 - 2 * swing)
             )
-            dx = (
-                0.136 * speed
-                + 0.041 * lift
-                + 0.012 * min(1, max(0, 5 * speed))
-                - side * 0.072 * yaw
-            ) * step
+            dx = (stride - side * 0.072 * yaw) * step
             dz = 0.27 - 0.038 * lift * math.sin(math.pi * swing)
             knee = -2 * math.acos(math.hypot(dx, dz) / 0.426)
             targets = (
@@ -248,9 +251,7 @@ class Go2:
                 -0.5 * knee - math.atan2(dx, dz),
                 knee,
             )
-            targets = motion.pose(
-                self.mode, (state.tick - self.started) / 1000, front, targets
-            )
+            targets = motion.pose(self.mode, elapsed, front, targets)
             if hand is not None:
                 targets = (0, *hand[:2]) if front > 0 else (0, *hand[2:])
             for axis, q in enumerate(targets):
