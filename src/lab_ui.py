@@ -30,7 +30,7 @@ from tello_paths import RUNS, ROOT, repository
 import tello_settings as layout
 from tello_launch import preset, MODES
 
-from lab_style import theme, mono, Readings, SPACE
+from lab_style import theme, mono, Readings, SPACE, toolbar, transport_icon
 
 
 class ViewModeDelegate(W.QStyledItemDelegate):
@@ -164,6 +164,8 @@ class Lab(W.QMainWindow):
         self.stats.setFont(mono())
         self.stats.setAlignment(Q.Qt.AlignRight | Q.Qt.AlignVCenter)
         self.stats.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
+        self.stats.setMinimumWidth(155)
+        self.stats.setContentsMargins(10,0,4,0)
         self.speed = combo(["0.25", "0.5", "1", "2", "4"], 1)
         self.speed.currentTextChanged.connect(lambda v: setattr(e, "speed", float(v)))
         self.record = W.QCheckBox("Record flights")
@@ -171,10 +173,10 @@ class Lab(W.QMainWindow):
         self.record.setChecked(e.record)
         self.record.toggled.connect(lambda v: setattr(e, "record", v))
         self.runbtn = button("Run", self.launch)
-        self.runbtn.setObjectName("run")
+        transport_icon(self.runbtn,"play")
         self.stopbtn = button("Land", lambda: e.post("land"))
-        self.stopbtn.setObjectName("land")
-        self.pause = button("Pause", self.toggle)
+        transport_icon(self.stopbtn,"land")
+        self.pause = transport_icon(button("Pause", self.toggle),"pause")
         self.routines = W.QListWidget()
         self.routines.addItems([item["label"] for item in self.scripts["scripts"]])
         self.routines.itemDoubleClicked.connect(self.launch)
@@ -228,11 +230,12 @@ class Lab(W.QMainWindow):
         self.recall_button = button("Recall", self.recall)
         self.recall_button.setEnabled("view" in self.prefs)
         self.center = column(
-            row(
+            toolbar(
                 self.mode3,
                 self.hint(button("Home", self.home), "Home"),
                 button("Bookmark", self.bookmark),
                 self.recall_button,
+                None,
                 self.hint(self.manual_button, "Manual"),
                 self.lift,
             ),
@@ -398,14 +401,17 @@ class Lab(W.QMainWindow):
         self.enable_fleet()
         self.setCentralWidget(
             column(
-                row(
+                toolbar(
                     self.status,
+                    None,
                     self.hint(self.runbtn, "Run"),
                     self.pause,
                     self.hint(self.stopbtn, "Land"),
-                    self.hint(button("Reset", self.reset), "Reset"),
+                    self.hint(transport_icon(button("Reset", self.reset),"reset"), "Reset"),
+                    None,
                     "Speed",
                     self.speed,
+                    None,
                     self.hint(self.record, "Record flights"),
                     self.stats,
                 ),
@@ -482,6 +488,14 @@ class Lab(W.QMainWindow):
     def refresh_shortcuts(self):
         for widget, action, label in self.shortcut_widgets:
             widget.setText(self.shortcut_label(action, label))
+        for widget, key, names in (
+            (self.pause,"Pause",("Pause","Resume")),
+            (self.lift,"Lift or land",("Take off","Land drone")),
+            (self.linkbtn,"Toggle link",("Disconnect","Reconnect")),
+        ):
+            widget.setMinimumWidth(0)
+            width = max(widget.fontMetrics().horizontalAdvance(self.shortcut_label(key,n)) for n in names)
+            widget.setMinimumWidth(width + (40 if widget is self.pause else 20))
         self.tabs.setTabText(0, self.shortcut_label("Fleet status", "Fleet"))
         self.tabs.setTabText(2, self.shortcut_label("Camera grid", "Vision"))
 
@@ -1130,6 +1144,9 @@ class Lab(W.QMainWindow):
         if self.right.isVisible():
             self.camera.show_rgb(self.camera_frame(f, i, self.camtype.currentText()))
         paused = not self.rate if self.review else e.paused
+        icon = "play" if paused else "pause"
+        if self.pause.property("transport") != icon:
+            transport_icon(self.pause,icon)
         self.pause.setText(self.shortcut_label("Pause", "Resume" if paused else "Pause"))
         self.status.setText(
             "Replay"
@@ -1193,9 +1210,16 @@ class Lab(W.QMainWindow):
         )
         self.linkbtn.setEnabled(not self.review)
         self.cutbtn.setEnabled(not self.review and bool(f.flying[i]))
-        self.stats.setText(
-            f"{int(f.t // 60):02d}:{f.t % 60:04.1f}     {self.fps:.0f} FPS    {self.rtf:.2f}× real time    {f.stage.capitalize()}"
-        )
+        clock = f"{int(f.t // 60):02d}:{f.t % 60:04.1f}"
+        timing = f"{self.fps:.0f} FPS   {self.rtf:.2f}×"
+        detail = f"{clock}   {timing} real time   {f.stage.capitalize()}"
+        text = f"{clock}   {timing}   {f.stage.capitalize()}"
+        if self.stats.width() < 320:
+            text = f"{clock}   {timing}"
+        if self.stats.width() < 228:
+            text = f"{clock}   {self.fps:.0f} FPS"
+        self.stats.setText(text)
+        self.stats.setToolTip(detail)
         self.note.setText(
             (
                 "Left drag to move    Right drag to rotate"
