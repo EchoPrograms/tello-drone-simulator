@@ -127,11 +127,12 @@ class Go2:
         )
         self.external = None
         self.dt = model.opt.timestep
-        self.command, self.state = LowCmd(), LowState()
+        self._command, self._state = LowCmd(), LowState()
+        self._state_dirty = self._command_dirty = True
         self.crc = PackedCRC()
         # Experiments may supply a synchronous LowState_ -> LowCmd_ callable.
         self.controller = None
-        for msg in (self.command, self.state):
+        for msg in (self._command, self._state):
             msg.head = [0xFE, 0xEF]
             msg.level_flag = 0xFF
         # The SDK orders legs FR, FL, RR, RL. MJCF body order differs.
@@ -152,8 +153,30 @@ class Go2:
             for k in names
         ]
 
+    # The built-in gait and sensors share memory. Seal packets on public
+    # access, before DDS serialization and before every custom controller.
+    # Never re-seal an exposed packet just because a caller reads it again.
+    @property
+    def state(self):
+        if self._state_dirty:
+            self._state.crc = self.crc.Crc(self._state)
+            self._state_dirty = False
+        return self._state
+
+    @property
+    def command(self):
+        if self._command_dirty:
+            self._command.crc = self.crc.Crc(self._command)
+            self._command_dirty = False
+        return self._command
+
     def observe(self, data):
-        s = self.state
+        self._sample(data)
+        return self.state
+
+    def _sample(self, data):
+        self._state_dirty = True
+        s = self._state
         s.tick = round(data.time * 1000) % (1 << 32)
         for motor, (q, dq, tau) in zip(s.motor_state, self.encoders):
             motor.q, motor.dq, motor.tau_est = float(q[0]), float(dq[0]), float(tau[0])
@@ -172,14 +195,12 @@ class Go2:
             min(32767, round(float(self.sensors[k + "_load"][0])))
             for k in ("FR", "FL", "RR", "RL")
         ]
-        s.crc = self.crc.Crc(s)
-        return s
 
     def select(self, data, mode, xyz=None):
         if mode not in (*MODES, *motion.PROGRAMS, "Velocity", "Crouch", "Sit", "Damp"):
             raise ValueError(mode)
         self.mode = mode
-        self.started = self.state.tick
+        self.started = self._state.tick
         self.external = None
         if mode == "Velocity":
             self.request[:] = np.clip(
@@ -187,6 +208,11 @@ class Go2:
             )
 
     def gait(self, state):
+        self._targets(state)
+        return self.command
+
+    def _targets(self, state):
+        self._command_dirty = True
         # Diagonal trot, 60% stance. Only the motor drives move the free base.
         goal = motion.velocity(self, state.tick)
         if goal is None:
@@ -228,18 +254,19 @@ class Go2:
             if hand is not None:
                 targets = (0, *hand[:2]) if front > 0 else (0, *hand[2:])
             for axis, q in enumerate(targets):
-                m = self.command.motor_cmd[leg * 3 + axis]
+                m = self._command.motor_cmd[leg * 3 + axis]
                 m.mode, m.q, m.kp, m.kd = 1, float(q), 95.0, 3.0
                 if self.mode == "Damp":
                     m.kp = 0.0
-        self.command.crc = self.crc.Crc(self.command)
-        return self.command
 
     def apply(self, data, cmd):
         if cmd.crc != self.crc.Crc(cmd):
             raise ValueError("Invalid SDK2 LowCmd CRC")
+        self._drive(data, cmd)
+
+    def _drive(self, data, cmd):
         for i, actuator in enumerate(self.motors):
-            m, s = cmd.motor_cmd[i], self.state.motor_state[i]
+            m, s = cmd.motor_cmd[i], self._state.motor_state[i]
             data.ctrl[actuator] = (
                 m.tau + m.kp * (m.q - s.q) + m.kd * (m.dq - s.dq)
                 if m.mode == 1
@@ -247,12 +274,15 @@ class Go2:
             )
 
     def step(self, data):
-        state = self.observe(data)
+        self._sample(data)
         if self.external is not None:
             if data.time - self.external[0] < 0.1:
                 self.apply(data, self.external[1])
                 return
             self.external = None
             self.mode = "Stand"
-        cmd = self.gait(state) if self.controller is None else self.controller(state)
-        self.apply(data, cmd)
+        if self.controller is None:
+            self._targets(self._state)
+            self._drive(data, self._command)
+        else:
+            self.apply(data, self.controller(self.state))

@@ -25,6 +25,7 @@ import lab_interfaces as interfaces
 import lab_view as view
 from tello_debug import render_frame
 from lab_engine import Engine
+from lab_pacing import FramePacer
 from lab_playback import Playback
 from tello_paths import RUNS, ROOT, repository
 import tello_settings as layout
@@ -74,7 +75,19 @@ class Image(W.QLabel):
         self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
         self.setStyleSheet("background:#09121b;color:#bfd7e4")
 
+    _source = None
+
     def show_rgb(self, img):
+        # Only detached, read-only preview buffers can be reused. Camera
+        # producers are allowed to overwrite their buffers on every frame.
+        if not img.flags.writeable:
+            if (self._source is img and self._size == self.size()
+                    and self.pixmap().cacheKey() == self._pixmap_key):
+                return False
+            self._source = img
+            self._size = self.size()
+        else:
+            self._source = None
         img = np.ascontiguousarray(img)
         h, w = img.shape[:2]
         self.shape = (w, h)
@@ -88,6 +101,10 @@ class Image(W.QLabel):
                 Q.Qt.SmoothTransformation,
             )
         )
+
+        if self._source is not None:
+            self._pixmap_key = self.pixmap().cacheKey()
+        return True
 
     def xy(self, e):
         w, h = self.shape
@@ -180,6 +197,7 @@ class Lab(W.QMainWindow):
         transport_icon(self.stopbtn,"land")
         self.pause = transport_icon(button("Pause", self.toggle),"pause")
         self.routines = W.QListWidget()
+        self.routines.setAlternatingRowColors(True)
         self.routines.addItems([item["label"] for item in self.scripts["scripts"]])
         self.routines.itemDoubleClicked.connect(self.launch)
         self.mode = combo(MODES, args.control)
@@ -371,7 +389,7 @@ class Lab(W.QMainWindow):
         self.robot = None
         if self.c.get("go2"):
             from go2_panel import Panel
-            self.robot = Panel(self,Image,column,logbox)
+            self.robot = Panel(self,Image,column)
         self.split = W.QSplitter(Q.Qt.Vertical)
         self.split.addWidget(up)
         self.split.addWidget(self.tabs)
@@ -410,6 +428,9 @@ class Lab(W.QMainWindow):
         self.mode.currentTextChanged.connect(self.enable_fleet)
         self.routines.currentRowChanged.connect(self.enable_fleet)
         self.enable_fleet()
+        divider = W.QFrame()
+        divider.setObjectName("toolDivider")
+        divider.setFixedHeight(1)
         self.setCentralWidget(
             column(
                 toolbar(
@@ -426,6 +447,7 @@ class Lab(W.QMainWindow):
                     self.hint(self.record, "Record flights"),
                     self.stats,
                 ),
+                divider,
                 self.split,
                 self.note,
             )
@@ -447,7 +469,9 @@ class Lab(W.QMainWindow):
         self.wall = time.monotonic()
         self.simtime = 0
         self.last_ui = 0
+        self.pacer = FramePacer()
         self.timer = Q.QTimer(self)
+        self.timer.setTimerType(Q.Qt.PreciseTimer)
         self.timer.timeout.connect(self.draw)
         self.timer.start(round(1000 / self.c["render_fps"]))
         self.watcher = Q.QTimer(self)
@@ -630,7 +654,7 @@ class Lab(W.QMainWindow):
                     self.gaits[mode] = self.actions[text] = act
                 self.dog_menu.addSeparator()
                 self.dog_menu.addAction("Controls and sensors", lambda: self.tabs.setCurrentWidget(self.robot.tab))
-                self.dog_menu.addAction("Ubuntu shell", lambda: self.tabs.setCurrentWidget(self.robot.shell))
+                self.dog_menu.addAction("Ubuntu shell", self.robot.open_terminal)
                 self.dog_menu.addAction("Follow Go2", lambda: self.mode3.setCurrentText("Follow Go2"))
             menu = self.menuBar().addMenu(name)
             for text, key, fn in actions:
@@ -640,6 +664,17 @@ class Lab(W.QMainWindow):
                 if text in ("Manual", "Lift or land", "Next drone", "Pause", "Placement"):
                     act.setAutoRepeat(False)
                 self.actions[text] = act
+            if name == "View":
+                pacing = menu.addMenu("Viewport pacing")
+                group = G.QActionGroup(pacing)
+                for mode in ("Automatic", "Power saver", "Fixed"):
+                    action = pacing.addAction(mode)
+                    group.addAction(action)
+                    action.setCheckable(True)
+                    action.setChecked(mode == self.prefs.get("pacing", "Automatic"))
+                    action.triggered.connect(
+                        lambda _, m=mode: self.prefs.update(pacing=m)
+                    )
         background = self.actions["Light background"]
         background.setCheckable(True)
         background.setChecked(self.prefs.get("light_background", False))
@@ -948,6 +983,7 @@ class Lab(W.QMainWindow):
         return (
             self.engine.manual and not self.engine.paused and not self.review
             and not self.in_placement and self.isActiveWindow()
+            and not (getattr(self, "robot", None) and self.robot.terminal.hasFocus())
             and not app.activePopupWidget() and not app.activeModalWidget()
             and not isinstance(app.focusWidget(), (
                 W.QLineEdit, W.QAbstractSpinBox, W.QKeySequenceEdit
@@ -965,9 +1001,8 @@ class Lab(W.QMainWindow):
                 return False
             key = event.key()
             if getattr(self,"robot",None):
-                if obj is self.robot.cmd and kind == Q.QEvent.ShortcutOverride:
-                    event.accept()
-                    return True
+                if obj is self.robot.terminal:
+                    return False
                 if self.robot.event(event):
                     return True
             if (kind == Q.QEvent.KeyRelease and key in self.keys
@@ -1021,13 +1056,19 @@ class Lab(W.QMainWindow):
     def map(self, f, flags):
         light = self.prefs["light_background"]
         bg = (216, 220, 223) if light else (11, 21, 32)
-        img = np.full((540, 960, 3), bg, np.uint8)
+        img = np.empty((540, 960, 3), np.uint8)
+        cv.rectangle(img, (0, 0), (959, 539), bg, -1)
 
         def project(p):
             return tuple(
                 np.clip([480 + 150 * p[0], 270 - 150 * p[1]], -3000, 3000).astype(int)
             )
 
+        def batch(points):
+            xy = points[..., :2] * [150, -150] + [480, 270]
+            return np.clip(xy, -3000, 3000).astype(np.int32), np.ones(xy.shape[:-1], bool)
+
+        project.batch = batch
         cv.rectangle(img, (255, 45), (705, 495), (26, 49, 62), -1)
         for j in range(7):
             cv.line(img, (255, 45 + j * 75), (705, 45 + j * 75), (50, 77, 92))
@@ -1084,6 +1125,59 @@ class Lab(W.QMainWindow):
         )
         return img
 
+    def present(self, f, r, flags, i):
+        if self.top:
+            img, self.project = self.map(f, flags)
+        elif self.mode3.currentText() == "First person":
+            img = self.camera_frame(f, i, "Front")
+            self.project = None
+        elif self.mode3.currentText() == "Compare" and self.other:
+            other = self.other.get(
+                min(
+                    self.other.n - 1,
+                    np.searchsorted(
+                        self.other.times,
+                        f.t
+                        - (self.review.times[0] if self.review else 0)
+                        + self.other.times[0],
+                    ),
+                ),
+                False,
+            )
+            img = np.hstack(
+                [
+                    self.map(
+                        x, flags - {"Actual trail", "Estimated trail", "Command path"}
+                    )[0]
+                    for x in (f, other)
+                ]
+            )
+            self.project = None
+        else:
+            img, self.project = r.preview_frame(f,self.hist,flags,i)
+        if (
+            self.project
+            and img.shape[1] == 960
+            and self.viewport.width() / max(1, self.viewport.height()) < 1.38
+        ):
+            offset = 142 if self.top else 98
+            origin = self.project
+
+            def crop(p):
+                v = origin(p)
+                return (v[0] - offset, v[1]) if v else None
+
+            self.project = crop
+            # Keep a stable view of a paused preview on narrow windows.
+            if img.flags.writeable:
+                img = img[:, offset:-offset]
+            else:
+                if getattr(self, "_crop_source", None) is not img:
+                    self._crop_source = img
+                    self._crop = img[:, offset:-offset]
+                img = self._crop
+        return self.viewport.show_rgb(img)
+
     def draw(self):
         e = self.engine
         now = time.monotonic()
@@ -1127,7 +1221,6 @@ class Lab(W.QMainWindow):
         i = e.index
         r = self.renderer
         r.light_background = self.prefs["light_background"]
-        self.frames += 1
         if not self.review and f.t - self.history_time >= 0.095:
             self.hist.append(f)
             self.history_time = f.t
@@ -1149,50 +1242,15 @@ class Lab(W.QMainWindow):
         r.load(f)
         if self.robot:
             self.robot.draw(r,f,now)
-        if self.top:
-            img, self.project = self.map(f, flags)
-        elif self.mode3.currentText() == "First person":
-            img = self.camera_frame(f, i, "Front")
-            self.project = None
-        elif self.mode3.currentText() == "Compare" and self.other:
-            other = self.other.get(
-                min(
-                    self.other.n - 1,
-                    np.searchsorted(
-                        self.other.times,
-                        f.t
-                        - (self.review.times[0] if self.review else 0)
-                        + self.other.times[0],
-                    ),
-                ),
-                False,
-            )
-            img = np.hstack(
-                [
-                    self.map(
-                        x, flags - {"Actual trail", "Estimated trail", "Command path"}
-                    )[0]
-                    for x in (f, other)
-                ]
-            )
-            self.project = None
-        else:
-            img, self.project = r.preview_frame(f,self.hist,flags,i)
-        if (
-            self.project
-            and img.shape[1] == 960
-            and self.viewport.width() / max(1, self.viewport.height()) < 1.38
-        ):
-            offset = 142 if self.top else 98
-            origin = self.project
-
-            def crop(p):
-                v = origin(p)
-                return (v[0] - offset, v[1]) if v else None
-
-            self.project = crop
-            img = img[:, offset:-offset]
-        self.viewport.show_rgb(img)
+        # Sensor capture and input above run on every tick. First-person
+        # video is also a radio consumer, so never gate its sampling.
+        due = self.pacer.due(now, self.c["render_fps"],
+                            self.prefs.get("pacing", "Automatic"), e.load)
+        if due or self.mode3.currentText() == "First person":
+            start = time.monotonic()
+            if self.present(f, r, flags, i):
+                self.frames += 1
+                self.pacer.sample(time.monotonic() - start)
         if now - self.last_ui < 0.085:
             return
         self.last_ui = now
@@ -1381,7 +1439,7 @@ class Lab(W.QMainWindow):
                 ),
                 "\n".join("    ".join(map(str, x)) for x in reversed(f.events)),
                 "\n".join(list(e.messages)[-70:]),
-                f"Rendering   {self.fps:.1f} FPS     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\nControl  100 Hz    Frame budget used by simulation  {e.load:.0%}\nDownward image synthesis (ms)   {f.metrics[:, 15].round(2)}\nCamera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}",
+                f"Rendering   {self.fps:.1f} FPS     Viewport interval   {self.pacer.divisor} tick(s)     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\nControl  100 Hz    Frame budget used by simulation  {e.load:.0%}\nDownward image synthesis (ms)   {f.metrics[:, 15].round(2)}\nCamera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}",
             ][tab - 3]
             w = self.logs[tab - 3]
             if w.toPlainText() != text and not w.textCursor().hasSelection():

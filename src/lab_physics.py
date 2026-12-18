@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
+from functools import lru_cache
 import time
 import cv2 as cv
 import numpy as np
@@ -21,6 +22,26 @@ def observe(tr, frame, dt, R, pos, vel, enabled, recent, texture, unknown):
         frame, pos[2], R, enabled, dt, vel, pos if recent else None, texture, unknown
     )
     return tr, fix, flow, (time.perf_counter() - start) * 1000
+
+
+@lru_cache(maxsize=16)
+def _motor_response(dt, lag_bytes):
+    # Include measured lag values in the key for trial changes and restores.
+    lag = np.frombuffer(lag_bytes, dtype=np.float64).reshape(5, 4)
+    return 1 - np.exp(-dt / lag), 1 - np.exp(-dt / (0.63 * lag))
+
+
+@lru_cache(maxsize=8)
+def _optics(focal, rolling_ms):
+    # Only the camera calibration is fixed. Recompute motion and noise for
+    # every exposure, including frames of a stationary aircraft.
+    y, x = np.mgrid[:240, :320].astype(np.float32)
+    x -= 160
+    y -= 120
+    r = (x * x + y * y) / 40000
+    scale = 1 + 0.012 * r + (1 - focal)
+    time = y[:, :1] * rolling_ms / 240000
+    return x[:1].copy(), y[:, :1].copy(), 160 + x * scale, 120 + y * scale, time, 1 - 0.19 * r
 
 
 class Hardware:
@@ -104,8 +125,8 @@ class Hardware:
         self.armed[(self.armed < 0) & s.flying] = t
         target = self.base_rpm * np.sqrt(s.power / (MASS * 9.81 / 4))
         target *= np.clip((t - self.armed[:, None] - self.spin_delay) / 0.075, 0, 1)
-        tau = np.where(target > self.rpm, self.lag, 0.63 * self.lag)
-        self.rpm += (1 - np.exp(-self.dt / tau)) * (target - self.rpm)
+        up, down = _motor_response(self.dt, self.lag.tobytes())
+        self.rpm += np.where(target > self.rpm, up, down) * (target - self.rpm)
         self.rpm[s.damage.failed] = 0
         self.phase = (self.phase + self.rpm * (self.dt * np.pi / 30)) % (2 * np.pi)
         losses = self.bent * (1 + 0.35 * np.sin(self.phase)) + 0.12 * self.guard
@@ -221,6 +242,7 @@ class Hardware:
             self.wake_rng.normal(size=(5, 3)) * a.wake[:, None] * 0.09 * c["wake"]
         )
         thrust = s.data.ctrl[:20].reshape(5, 4).sum(1)
+        powered = thrust.any()
         for k, p, size in self.world:
             delta = s.xyz - p
             if k in ("Fan", "Window") and c["airflow"] in ("fan", "window"):
@@ -228,6 +250,8 @@ class Hardware:
                     1 + abs(delta[:, 0])
                 )
                 v[:, 0] += 0.045 * jet * np.sign(-p[0] or 1)
+            if not powered:
+                continue
             gap = delta - np.clip(delta, -size, size)
             d = np.linalg.norm(gap, axis=1)
             normal = gap / np.maximum(d[:, None], 0.001)
@@ -241,21 +265,14 @@ class Hardware:
 
         s = self.s
         c = self.c
-        if not hasattr(self, "grid"):
-            y, x = np.mgrid[:240, :320].astype(np.float32)
-            x -= 160
-            y -= 120
-            self.grid = x, y, (x * x + y * y) / 40000
-        x, y, r = self.grid
+        x, y, u0, v0, time, vignette = _optics(self.focal[i], c["rolling_ms"])
         # Row time causes a motion-dependent skew, separate from shutter integration.
         cam = s.data.cam_xmat[s.down_ids[i]].reshape(3, 3)
         vel = cam.T @ s.rates[i, :3]
-        scale = 1 + 0.012 * r + (1 - self.focal[i])
-        time = y * c["rolling_ms"] / 240000
         yaw = self.mount[i] * 0.017453 + s.rates[i, 5] * time
         f = s.camera.K[0, 0] / max(0.1, s.xyz[i, 2])
-        u = 160 + x * scale - y * yaw + vel[0] * f * time
-        v = 120 + y * scale + x * yaw - vel[1] * f * time
+        u = u0 - y * yaw + vel[0] * f * time
+        v = v0 + x * yaw - vel[1] * f * time
         img = cv.remap(
             image,
             u.astype("f"),
@@ -263,7 +280,7 @@ class Hardware:
             cv.INTER_LINEAR,
             borderMode=cv.BORDER_REPLICATE,
         ).astype("f")
-        img *= 1 - 0.19 * r
+        img *= vignette
 
         # Sun-cast moving shadows and top faces projected onto the image plane.
         def project(points):

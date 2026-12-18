@@ -1,9 +1,12 @@
 """Render only detached data. Diagnostic geometry is drawn after RGB capture."""
 
 from collections import deque
+from itertools import pairwise
+
 import cv2 as cv
-import numpy as np
 import mujoco as mj
+import numpy as np
+
 from tello_body import Blades
 
 COLORS = {
@@ -46,12 +49,76 @@ def label(img, p, text, c=WHITE, size=0.49):
         )
 
 
+def _trails(history, flags, project):
+    """Project all aircraft together. A missing fix breaks both adjacent segments."""
+    paths = {}
+    if len(history) == 0:
+        return paths
+    mapped = None
+    for name, key in (
+        ("Actual trail", "pos"),
+        ("Estimated trail", "est"),
+        ("Command path", "target"),
+    ):
+        if name not in flags:
+            continue
+        xyz = np.asarray([getattr(h, key) for h in history])
+        xy, valid = project.batch(xyz)
+        if key != "pos":
+            if mapped is None:
+                mapped = np.asarray([h.mapped for h in history], dtype=bool)
+            valid &= mapped
+        paths[key] = (np.ascontiguousarray(xy.transpose(1, 0, 2)), valid.T)
+    return paths
+
+
+def _stroke(img, points, valid, ink, dashed):
+    # OpenCV draws each segment with the same AA rasterizer as cv.line.
+    edges = valid[1:] & valid[:-1]
+    if edges.any():
+        breaks = np.flatnonzero(~edges) + 1
+        runs = np.split(points, breaks) if breaks.size else (points,)
+        for run in runs:
+            if len(run) < 2:
+                continue
+            if not dashed:
+                cv.polylines(img, [run], False, ink, 1, cv.LINE_AA)
+                continue
+            # Short command segments are solid. Split only the long jumps.
+            delta = np.diff(run, axis=0)
+            jumps = np.flatnonzero((delta * delta).sum(axis=1) >= 36)
+            start = 0
+            for j in jumps:
+                if j > start:
+                    cv.polylines(img, [run[start : j + 1]], False, ink, 1, cv.LINE_AA)
+                n = min(60, int(np.linalg.norm(delta[j]) / 6) + 1)
+                ends = (run[j] + delta[j] * np.arange(n + 1)[:, None] / n).astype(
+                    np.int32
+                )
+                cv.polylines(
+                    img,
+                    list(ends[: n // 2 * 2].reshape(-1, 2, 2)),
+                    False,
+                    ink,
+                    1,
+                    cv.LINE_AA,
+                )
+                if n % 2:
+                    cv.line(img, ends[-2], ends[-1], ink, 1, cv.LINE_AA)
+                start = j + 1
+            if start < len(run) - 1:
+                cv.polylines(img, [run[start:]], False, ink, 1, cv.LINE_AA)
+    if dashed and valid[-1]:
+        cv.drawMarker(img, points[-1], WHITE, cv.MARKER_TILTED_CROSS, 12, 1)
+
+
 def overlay(img, f, project, history, flags, index):
     def line(a, b, c=WHITE, w=1):
         a, b = project(a), project(b)
         if a is not None and b is not None:
             cv.line(img, a, b, c, w, cv.LINE_AA)
 
+    paths = _trails(history, flags, project)
     for i, p in enumerate(f.pos):
         xy = project(p)
         if xy is None:
@@ -81,38 +148,13 @@ def overlay(img, f, project, history, flags, index):
                 * np.sqrt(np.maximum(0, eig) * 5.991)
                 @ V.T
             )
-            for a, b in zip(points, points[1:]):
+            for a, b in pairwise(points):
                 line(a, b, CYAN)
-        for opt, key, ink in [
-            ("Actual trail", "pos", col),
-            ("Estimated trail", "est", CYAN),
-            ("Command path", "target", WHITE),
-        ]:
-            if opt not in flags:
-                continue
-            prev = None
-            for j, h in enumerate(history):
-                point = (
-                    project(getattr(h, key)[i]) if key == "pos" or h.mapped[i] else None
-                )
-                if prev and point:
-                    if key == "target":
-                        d = np.array(point) - prev
-                        n = min(60, int(np.linalg.norm(d) / 6) + 1)
-                        for l in range(0, n, 2):
-                            cv.line(
-                                img,
-                                tuple(np.int32(prev + d * l / n)),
-                                tuple(np.int32(prev + d * (l + 1) / n)),
-                                ink,
-                                1,
-                                cv.LINE_AA,
-                            )
-                    else:
-                        cv.line(img, prev, point, ink, 1, cv.LINE_AA)
-                prev = point
-            if key == "target" and prev:
-                cv.drawMarker(img, prev, WHITE, cv.MARKER_TILTED_CROSS, 12, 1)
+        for key, (points, valid) in paths.items():
+            ink = col if key == "pos" else CYAN if key == "est" else WHITE
+            _stroke(img, points[i], valid[i], ink, key == "target")
+        if not flags.intersection(("ToF", "Camera", "Thrust", "Wake", "Flow", "Radio")):
+            continue
         R = np.empty(9)
         mj.mju_quat2Mat(R, f.q[:35].reshape(5, 7)[i, 3:].copy())
         R = R.reshape(3, 3)
@@ -148,6 +190,8 @@ def overlay(img, f, project, history, flags, index):
             for u, v in f.track[i].tracks[::3]:
                 a = p + R @ [(120 - u[1]) * 0.002, (160 - u[0]) * 0.002, 0]
                 line(a, a + R @ [(u[1] - v[1]) * 0.003, (u[0] - v[0]) * 0.003, 0], CYAN)
+    if "Separation" not in flags and "Warning" not in flags:
+        return img
     d, i, j = min(
         (np.linalg.norm(f.pos[i] - f.pos[j]), i, j) for i in range(5) for j in range(i)
     )
@@ -214,7 +258,9 @@ class Render:
         d.qpos[:] = f.q
         d.time = f.t
         d.ctrl[:] = f.ctrl
-        mj.mj_forward(self.model, d)
+        # The observer needs world transforms, lights and cameras only.
+        # Never run the contact solver a second time on a detached pose.
+        mj.mj_fwdKinematics(self.model, d)
         self.blades.update(d)
         if f.guard.any():
             inward = np.array(
@@ -268,6 +314,7 @@ class Render:
         if self.preview is None or self.preview[0] != key:
             img, project = self.view(f)
             overlay(img, f, project, history, flags, index)
+            img.flags.writeable = False
             self.preview = key, img, project
         return self.preview[1:]
 
@@ -298,6 +345,25 @@ class Render:
                 int(np.clip(r.height / 2 - k * (v @ camera.up), -5000, 5000)),
             )
 
+        def batch(points):
+            v = points - camera.pos
+            depth = v @ camera.forward
+            valid = depth > 0.001
+            k = (
+                r.height
+                * camera.frustum_near
+                / (
+                    (camera.frustum_top - camera.frustum_bottom)
+                    * np.where(valid, depth, 1)
+                )
+            )
+            uv = np.stack(
+                (r.width / 2 + k * (v @ right), r.height / 2 - k * (v @ camera.up)),
+                axis=-1,
+            )
+            return np.clip(uv, -5000, 5000).astype(np.int32), valid
+
+        project.batch = batch
         return r.render(), project
 
     def feed(self, f, i, engine):

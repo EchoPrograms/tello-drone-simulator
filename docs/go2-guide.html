@@ -18,8 +18,8 @@ img{width:100%;display:block}small{display:block;font-size:9pt;color:#42555e;mar
 <img src="go2-lab.png"><small>Drive Go2 opens the live instrument panel. The front camera is on the left. The right pane shows height-colored LiDAR returns with one-metre rings.</small>
 <h2>Start in the workspace</h2>
 <pre>cd /home/echo/dev/drones/unitree-development/tello-go2
-./go2-lab --guest</pre>
-<p>Use <code>./go2-lab</code> for local controls alone. A running guest connects automatically. Use one Lab window per guest. Choose the drone research checkout if prompted.</p>
+./go2-lab</pre>
+<p>Choose Go2 → Start host for Ubuntu. Lab logs in automatically. Open Terminal for a shell. Use one Lab window per guest. Choose the drone research checkout if prompted.</p>
 <table><tr><th>Guide</th><th>Where to start</th></tr>
 <tr><td>Operation</td><td>2 · Controls, motion programs and diagnostics</td></tr>
 <tr><td>Development</td><td>3 · Ubuntu, SSH and SDK2 &nbsp; 4 · Message contracts</td></tr>
@@ -37,7 +37,7 @@ img{width:100%;display:block}small{display:block;font-size:9pt;color:#42555e;mar
 <p>In the Go2 tab choose a Demo, then Run demo. Walk goes out and back. Patrol alternates straight segments and turns. Slalom changes yaw during forward travel. These timed paths have no obstacle planner. Crouch and Sit change joint targets.</p>
 <p>Jump and Handstand use time-dependent joint commands. Reset and allow the feet to settle before testing them. A failed landing or fall is a valid simulation outcome. Stand is a posture command and cannot reliably right an overturned robot.</p>
 <h2>Inspect a flight</h2>
-<p>Enable Record flights before starting a routine. Use Review for playback and Telemetry for comparison. Vision shows the aircraft cameras. Events and Network help distinguish contact, watchdog and link failures. Go2 sensors show the live scene only. A flight recording does not preserve the Ubuntu processes.</p>
+<p>Enable Record flights before starting a routine. Use Review for playback and Telemetry for comparison. Vision shows the aircraft cameras. Events and Network help distinguish contact, watchdog and link failures. Go2 sensors show the live scene only. Use View → Viewport pacing → Power saver to reduce redraws. Physics and sensor clocks are separate. Recordings omit Ubuntu processes.</p>
 </section>
 <section><h1>Develop inside the Ubuntu guest</h1>
 <p>The guest is an Ubuntu 22.04 x86-64 Docker container with Python 3.10, OpenCV, Cyclone DDS, Unitree SDK2 Python and C++ tools. It shares the host kernel. It cannot reproduce a particular onboard CPU, GPU, firmware image or device drivers.</p>
@@ -47,7 +47,7 @@ ssh -F sim-runs/robot/config go2
 python /lab/examples/check.py
 timeout 6 go2_video_client</pre>
 <p>Run the first two commands in the fork on the host. Run the last two inside Ubuntu while Lab is live. Check prints the state tick, CRC result, position, point count and image dimensions. The C++ example saves JPEGs until timeout.</p>
-<p>For command-line work within Lab, choose Go2 SSH → Log in. Enter <code>pwd</code>, then <code>python /lab/examples/check.py</code>. Send or Return uses a persistent Bash session. Use terminal SSH for interactive prompts and terminal applications.</p>
+<p>Inside Lab, open Go2 → Terminal. Try <code>python /lab/examples/check.py</code>. Tab completes commands, arrows recall history and Ctrl+C interrupts. Copy or paste with Ctrl+Shift+C or Ctrl+Shift+V. The shell stays open when switching tabs.</p>
 <h2>Transfer a research project</h2>
 <pre>scp -F sim-runs/robot/config -r ./my_project go2:
 ssh -F sim-runs/robot/config go2
@@ -56,7 +56,7 @@ python experiment.py lo</pre>
 <p>Replace the example path and entry point. The last argument applies to programs accepting an interface. DDS uses domain 0 on <code>lo</code>. The guest has no external network. Copy dependencies from the host or install them in the Dockerfile and rebuild. Do not assume hardware-specific libraries will load on x86-64.</p>
 <h2>Storage and shutdown</h2>
 <p>The guest home persists in <code>sim-runs/robot/home</code>. Keep the private keys in <code>sim-runs/robot</code> local. SSH uses a private Unix socket and pinned host key. No TCP port is published. The UI uses the same SSH configuration.</p>
-<p>After saving work, stop the guest with <code>docker stop tello-go2-edu</code>. Run <code>./robot/build</code> after SDK or Dockerfile changes and start a new guest. Files outside the mounted home can disappear when the container stops.</p>
+<p>After saving work, select Go2 → Stop host. Run <code>./robot/build</code> after SDK or Dockerfile changes and start a new guest. Files outside the mounted home can disappear when the container stops.</p>
 </section>
 <section><h1>SDK2 message contracts</h1>
 <p>The guest runs Unitree client and server bindings. A local bridge carries measurements and commands across the container boundary. The simulation thread owns physics. Network delivery and rendering have separate timing.</p>

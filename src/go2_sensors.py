@@ -1,8 +1,17 @@
 """Go2 head sensors in the detached render scene. Distances in metres."""
 
+from functools import lru_cache
+
 import cv2
 import numpy as np
 import mujoco as mj
+
+
+@lru_cache(maxsize=4)
+def _scan_pattern(count):
+    k = np.arange(count)
+    h = (k + 0.5) / count * 1.10452846 - 0.10452846
+    return k * 2.39996323, h, np.sqrt(1 - h * h)
 
 
 def scan(model, data, count=6400, limit=30.0):
@@ -11,10 +20,8 @@ def scan(model, data, count=6400, limit=30.0):
     body = data.body("base_link")
     R = body.xmat.reshape(3, 3)
     p = body.xpos + R @ [0.323, 0, -0.085]
-    k = np.arange(count)
-    a = k * 2.39996323 + data.time * 3.1
-    h = (k + 0.5) / count * 1.10452846 - 0.10452846
-    r = np.sqrt(1 - h * h)
+    phase, h, r = _scan_pattern(count)
+    a = phase + data.time * 3.1
     x, y = np.cos(a) * r, np.sin(a) * r
     rays = np.stack([(h + x) * 0.70710678, y, (x - h) * 0.70710678], axis=1)
     geom = np.empty(count, np.int32)

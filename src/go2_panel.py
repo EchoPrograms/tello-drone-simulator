@@ -1,24 +1,27 @@
 """Lab Go2 workstation. Qt owns OpenGL, input and the SSH process."""
 
+import os
 import struct
 
 import cv2
 import glfw
 import mujoco as mj
 import numpy as np
-from PySide6 import QtCore as Q, QtWidgets as W
+from PySide6 import QtCore as Q
+from PySide6 import QtWidgets as W
+
 from go2_bridge import Guest
 from go2_motion import PROGRAMS
-from go2_sensors import scan, plan
+from go2_sensors import plan, scan
+from go2_terminal import Terminal
 from lab_dialogs import button, combo, row
 from lab_style import toolbar
-from tello_paths import RUNS
 
 KEYS = "WASDQE"
 
 
 class Panel:
-    def __init__(self, lab, Image, column, logbox):
+    def __init__(self, lab, Image, column):
         self.lab = lab
         self.engine = e = lab.engine
         self.guest = e.guest = Guest(e)
@@ -49,8 +52,6 @@ class Panel:
             self.run,
             lab.hint(button("Stand", self.halt), "Go2 Stand"),
             button("Follow", lambda: lab.mode3.setCurrentText("Follow Go2")),
-            None,
-            self.status,
         )
         self.rgb, self.lidar = Image("Camera"), Image("LiDAR")
         self.rate = combo(["5", "10", "15", "30"], "10")
@@ -84,62 +85,140 @@ class Panel:
                 self.lidar,
             )
         )
-        self.tab = column(self.panel, views, row(self.notice, self.pad))
+        self.host_fd = int(os.environ.pop("GO2_HOST_FD", "-1"))
+        self.busy = None
+        self.running = False
+        self.power = button("Start host", self.power_clicked)
+        self.open_shell = button("Terminal", self.open_terminal)
+        self.host_status = W.QLabel("Checking host")
+        self.hostbar = toolbar(
+            "Ubuntu 22.04",
+            self.power,
+            self.open_shell,
+            None,
+            self.host_status,
+            None,
+            self.status,
+        )
+        self.tab = column(self.panel, views, row(self.notice, self.pad), self.hostbar)
         self.tab.layout().setStretch(1, 1)
         lab.tabs.addTab(self.tab, "Go2")
-        self.log = logbox()
-        self.log.setMaximumBlockCount(1500)
-        self.cmd = W.QLineEdit()
-        self.cmd.setPlaceholderText("Shell command on simulated Go2")
-        self.cmd.setAccessibleName("Ubuntu command")
-        self.cmd.returnPressed.connect(self.send)
-        self.login = button("Log in", self.connect)
-        self.sendbtn = button("Send", self.send)
-        self.ssh = Q.QProcess(lab)
-        self.ssh.setProcessChannelMode(Q.QProcess.MergedChannels)
-        self.ssh.readyReadStandardOutput.connect(self.output)
-        self.ssh.finished.connect(lambda *_: self.logout())
-        self.ssh.errorOccurred.connect(
-            lambda *_: self.log.appendPlainText(self.ssh.errorString())
-        )
+        self.terminal = Terminal()
+        self.session = W.QLabel("Disconnected")
+        self.terminal.status.connect(self.session.setText)
+        self.new_shell = button("New session", self.new_session)
         self.shell = column(
-            row("Ubuntu 22.04   /   unitree@go2", self.login, self.cmd, self.sendbtn),
-            self.log,
+            toolbar(
+                button("Go2", lambda: lab.tabs.setCurrentWidget(self.tab)),
+                self.session,
+                None,
+                self.new_shell,
+                "Copy Ctrl+Shift+C    Paste Ctrl+Shift+V",
+            ),
+            self.terminal,
         )
-        lab.tabs.addTab(self.shell, "Go2 SSH")
-        self.logout()
+        self.shell.layout().setStretch(1, 1)
+        lab.tabs.addTab(self.shell, "Terminal")
+        lab.tabs.currentChanged.connect(self.tab_changed)
+        if self.host_fd >= 0:
+            os.set_inheritable(self.host_fd, False)
+            self.listener = Q.QSocketNotifier(self.host_fd, Q.QSocketNotifier.Read, lab)
+            self.listener.activated.connect(self.host_result)
+            self.action(b"?")
+            self.poll_host = Q.QTimer(lab)
+            self.poll_host.timeout.connect(self.check_host)
+            self.poll_host.start(5000)
+        else:
+            self.host_status.setText("External host management")
+            self.power.setEnabled(False)
+        self.new_shell.setEnabled(False)
 
-    def logout(self):
-        self.login.setText("Log in")
-        self.cmd.setEnabled(False)
-        self.sendbtn.setEnabled(False)
-        self.log.appendPlainText(
-            "Disconnected. Start the guest with ./robot/start before logging in."
-        )
+    def check_host(self):
+        # Catch containers started or stopped from the CLI. Avoid touching
+        # Docker while an active DDS connection already confirms liveness.
+        if not self.busy and self.running != self.guest.connected:
+            self.action(b"?", quiet=True)
 
-    def connect(self):
-        if self.ssh.state() != Q.QProcess.NotRunning:
-            self.ssh.closeWriteChannel()
-            self.ssh.terminate()
+    def tab_changed(self, *_):
+        if self.lab.tabs.currentWidget() is self.shell:
+            self.lab.clear_controls()
+            self.keys.clear()
+            if self.moving:
+                self.stand()
+            if self.running or self.guest.connected:
+                self.terminal.login()
+            self.terminal.setFocus()
+
+    def new_session(self):
+        self.terminal.login()
+        self.terminal.setFocus()
+
+    def open_terminal(self):
+        self.lab.tabs.setCurrentWidget(self.shell)
+        self.tab_changed()
+
+    def power_clicked(self):
+        if self.running:
+            if (
+                W.QMessageBox.question(
+                    self.lab,
+                    "Stop Ubuntu host?",
+                    "This ends guest processes and SSH sessions. Files in /home/unitree are kept.",
+                )
+                != W.QMessageBox.Yes
+            ):
+                return
+            self.terminal.disconnect()
+            self.action(b"-")
+        else:
+            self.action(b"+")
+
+    def action(self, action, quiet=False):
+        self.busy = action
+        if not quiet:
+            self.power.setEnabled(False)
+            self.new_shell.setEnabled(False)
+            self.open_shell.setEnabled(False)
+            self.host_status.setText(
+                {
+                    b"?": "Checking host",
+                    b"+": "Starting Ubuntu…",
+                    b"-": "Stopping Ubuntu…",
+                }[action]
+            )
+        try:
+            os.write(self.host_fd, action)
+        except OSError:
+            self.host_lost()
+
+    def host_lost(self):
+        self.listener.setEnabled(False)
+        if hasattr(self, "poll_host"):
+            self.poll_host.stop()
+        self.busy = None
+        self.power.setEnabled(False)
+        self.host_status.setText("Host manager unavailable")
+
+    def host_result(self, *_):
+        data = os.read(self.host_fd, 1)
+        if not data:
+            self.host_lost()
             return
-        self.login.setText("Log out")
-        self.ssh.start(
-            "ssh", ["-T", "-F", str(RUNS / "robot/config"), "go2", "bash -s"]
-        )
-        self.ssh.write(b'echo "SSH session ready"; whoami; pwd\n')
-        self.cmd.setEnabled(True)
-        self.sendbtn.setEnabled(True)
-        self.cmd.setFocus()
-
-    def output(self):
-        data = bytes(self.ssh.readAllStandardOutput()).decode(errors="replace")
-        self.log.appendPlainText(data.rstrip("\n"))
-
-    def send(self):
-        text = self.cmd.text()
-        self.log.appendPlainText("$ " + text)
-        self.ssh.write((text + "\n").encode())
-        self.cmd.clear()
+        was_running = self.running
+        action, self.busy = self.busy, None
+        ok = data == b"1"
+        if ok or action == b"?":
+            self.running = ok and action != b"-"
+            self.host_status.setText("Running" if self.running else "Stopped")
+        else:
+            self.host_status.setText("Failed · see sim-runs/guest.log")
+        self.power.setText("Stop host" if self.running else "Start host")
+        self.power.setEnabled(True)
+        self.open_shell.setEnabled(self.running)
+        if self.running and ok and not was_running:
+            self.terminal.login()
+        if not self.running:
+            self.terminal.disconnect("Ubuntu host stopped")
 
     def toggle(self):
         if self.drive.isChecked():
@@ -198,6 +277,7 @@ class Panel:
         app = W.QApplication
         return self.lab.isActiveWindow() and not (
             self.engine.manual
+            or self.terminal.hasFocus()
             or self.lab.review
             or self.engine.paused
             or app.activeModalWidget()
@@ -257,6 +337,10 @@ class Panel:
 
     def draw(self, r, f, now):
         active = self.lab.tabs.currentWidget() is self.tab
+        if not self.busy:
+            online = self.running or self.guest.connected
+            self.open_shell.setEnabled(online)
+            self.new_shell.setEnabled(online and self.terminal.proc is None)
         live = not self.lab.review and bool(f.gait)
         self.panel.setEnabled(live)
         self.drive.setEnabled(live)
@@ -328,6 +412,8 @@ class Panel:
     def close(self):
         self.guest.stop.set()
         self.guest.join(1)
-        if self.ssh.state() != Q.QProcess.NotRunning:
-            self.ssh.kill()
-            self.ssh.waitForFinished(1000)
+        self.terminal.disconnect()
+        if self.host_fd >= 0:
+            self.poll_host.stop()
+            self.listener.setEnabled(False)
+            os.close(self.host_fd)

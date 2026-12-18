@@ -1,5 +1,40 @@
 # Go2 performance measurements
 
+## Current Lab revision
+
+The 20× target was reached for trail projection and drawing. A full frame including simulation pose loading, 3D drawing, three trails and scaling to a Qt pixmap improved 5.42×. The tests used the same Linux workstation, application settings, model and SDK as the baseline at commit 72acb96.
+
+| Work measured | Baseline | Optimized | Speedup |
+| --- | ---: | ---: | ---: |
+| Walking, 100 ms simulated | 19.13 ms | 11.69 ms | 1.64× |
+| Dock 1, 11.42 s simulated | 4.56 s | 2.33 s | 1.96× |
+| Trail overlay, five aircraft | 22.87 ms | 0.90 ms | 25.5× |
+| Top-down map with trails | 15.15 ms | 0.93 ms | 16.2× |
+| Prepare fresh 3D pose | 0.135 ms | 0.030 ms | 4.45× |
+| Fresh 3D draw alone | 1.51 ms | 1.89 ms | 0.80× |
+| Full trail frame through Qt pixmap | 27.00 ms | 4.98 ms | 5.42× |
+
+The raw 3D draw was slower in this pair of runs. GPU timing varies. Qt measurements end before the desktop compositor presents the frame. Timings omit Docker, the live SSH guest and the rest of the window. They are workload measurements, not predicted FPS. Docking is a single run. The other rows report medians.
+
+Run the following on both builds with the same dependencies, hardware, research checkout and power profile. Use the current validation script with each source tree.
+
+```sh
+./tools/go2-python tools/go2_bench.py --profile --render --dock
+./tools/go2-python tools/go2_validate.py
+```
+
+The validation tool constructs 150 samples of synthetic path history with missing fixes and command jumps. It takes 35 samples per display test and 150 pose loads. The paired RGB, LiDAR and overlay digests matched. The handstand, walk, stand and jump sequence matched at every step for generalized position, velocity, motor control and sensor data. The 6,460-step realistic docking digest also includes motor RPM, battery charge, onboard position and filter covariance. Matching samples check for regressions. They cannot establish fidelity to a physical robot.
+
+The built-in controller now computes SDK checksums when packets are exposed. External commands still pass through CRC validation. The 500 Hz solver retains all contacts. Zero-thrust shortcuts retain wind, drag, noise and motor spin-down. The detached observer computes kinematics without a second dynamics solve. The real physics loop continues to use the full solver.
+
+### Frame pacing
+
+Choose **View → Viewport pacing**. Automatic backs off under sustained viewport or simulation load and checks the Linux platform profile every five seconds. Power saver also caps the observer at 30 FPS. Fixed honors the configured rate. The first-person feed bypasses this limiter to preserve camera and radio behavior. UI inputs and sensor work still run on each regular timer tick. Frame pacing cannot compensate for a CPU that cannot keep up with physics. Check real-time factor in Performance.
+
+A 30 ms artificial delay per draw changed the observer interval from one tick to two and it recovered to one tick when the delay ended. The test used AC power. Actual battery use and smoothness on other GPUs remain unmeasured.
+
+## Earlier optimization pass
+
 The target was a 20× reduction in elapsed time for the same work. Walking improved 2.27×. The biggest gain was in contact processing. Real-time playback still follows the selected clock speed.
 
 | Work measured | Before | After |

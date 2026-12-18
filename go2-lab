@@ -19,7 +19,7 @@ mkdir -p "$XDG_CONFIG_HOME/tello-simulator"
 if [[ ! -f "$XDG_CONFIG_HOME/tello-simulator/repository.json" && -f "$HOME/.config/tello-simulator/repository.json" ]]; then
     cp "$HOME/.config/tello-simulator/repository.json" "$XDG_CONFIG_HOME/tello-simulator/"
 fi
-exec bwrap --unshare-net --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
+exec /usr/bin/python3 robot/manage.py bwrap --unshare-net --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
   --bind "$base/sim-runs" "$base/sim-runs" --setenv TMPDIR "$base/sim-runs" \
   --setenv XDG_CACHE_HOME "$base/sim-runs/.cache" --setenv GSETTINGS_BACKEND memory \
   "$python" -sBu "$base/src/start.py" --go2 Stand "$@"

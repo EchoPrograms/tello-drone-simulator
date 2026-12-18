@@ -209,6 +209,12 @@ class Airframe:
             0.014 * thrust[:, None]
             + 0.004 * np.linalg.norm(relative, axis=1, keepdims=True)
         ) * relative
+        if not thrust.any():
+            # Wind and drag still apply. With no rotor thrust, all wake
+            # terms and ground-effect increments are exactly zero.
+            self.wake.fill(0)
+            self.wake_torque.fill(0)
+            return drag
         gap = xyz[None, :, :] - xyz[:, None, :]
         width = 0.085 + 0.12 * np.maximum(0, gap[:, :, 2])
         overlap = np.exp(-np.sum(gap[:, :, :2] ** 2, axis=2) / (2 * width**2))
@@ -229,10 +235,11 @@ class Airframe:
         )
 
     def motors(self, demand, ctrl, shaft_load=None):
-        load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)
         # Lab estimates shaft power from measured RPM. Using delivered
         # thrust here would grant inefficient motors free battery life.
-        if shaft_load is not None:
+        if shaft_load is None:
+            load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)
+        else:
             load = shaft_load
         draw = 0.12 + 0.88 * np.mean(load**1.5, axis=1)
         self.charge = np.maximum(

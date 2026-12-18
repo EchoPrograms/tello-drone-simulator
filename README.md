@@ -5,7 +5,7 @@
 This local Linux fork runs one free-base Go2 and five Tellos in the same MuJoCo scene. Start from this directory with one Lab window open at a time.
 
 ```sh
-./go2-lab --guest
+./go2-lab
 ```
 
 Use **Drive Go2 (Ctrl+M)** above the viewport. Hold **W/S** to walk, **A/D** to strafe and **Q/E** to turn. Release to stand. **End** exits driving. In the **Go2** tab choose the keyboard or gamepad, inspect the front camera and LiDAR, or select a program and press **Run demo**. Use **Fly drone (M)** to switch targets. **Space** pauses the shared clock.
@@ -14,24 +14,31 @@ Use **Drive Go2 (Ctrl+M)** above the viewport. Hold **W/S** to walk, **A/D** to 
 
 ## Develop with SDK2
 
-Choose **Go2 SSH → Log in** or connect from another terminal in this directory.
+In the **Go2** tab, choose **Start host**. Lab starts the isolated Ubuntu container and logs in automatically. Select **Terminal** to type directly into the remote shell. Tab completes commands, the arrow keys navigate history, Ctrl+C interrupts a job and Ctrl+Shift+C/V copies or pastes. The shell stays active when you switch tabs. Use **New session** after exiting.
+
+To connect from a second terminal in this directory, run the first line locally and the second inside Ubuntu.
 
 ```sh
 ssh -F sim-runs/robot/config go2
 python /lab/examples/check.py
 ```
 
-The second command runs inside the Ubuntu 22.04 container. Try the simulation examples in /lab/examples after checking the sensors. Use DDS domain 0 on loopback. The guest has no external network and keeps its home under sim-runs/robot/home. Exit SSH and run `docker stop tello-go2-edu` on the host to stop it. Use `./robot/build` to rebuild the image. Run `./go2-lab` to launch without starting Docker. An already running guest connects automatically.
+Try the simulation examples in /lab/examples after checking the sensors. Use DDS domain 0 on loopback. The guest has no external network and keeps its home under sim-runs/robot/home. Save your work and choose **Go2 → Stop host** to end guest sessions. Closing Lab leaves the host running. Use `./robot/build` to rebuild the image. Use `./go2-lab --guest` to start the host before opening Lab. An already running guest connects automatically.
 
 The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Dock 1 uses simulated external tracking to land directly on the trunk. Contact can fail. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on ground truth, service coverage and timing.
 
+## Smooth playback
+
+**View → Viewport pacing** defaults to **Automatic**. **Power saver** limits observer refresh to at most 30 FPS and backs off under sustained load. **Fixed** uses the configured render rate. First-person video keeps its own capture schedule. Check FPS and real-time factor together in Performance.
+
 ## Local dependencies and checks
 
-The fork uses the Linux Python 3.10 runtime under build/linux/runtime, Bubblewrap, sibling unitree_mujoco, unitree_sdk2_python and dds directories, and the workspace .venv with Cyclone DDS. Select the drone-swarm-research checkout when prompted. For the optional guest install Docker, Git and OpenSSH. Initial image construction needs internet access. The upstream packages below cover the aircraft only.
+The fork uses the Linux Python 3.10 runtime under build/linux/runtime, Bubblewrap, sibling unitree_mujoco, unitree_sdk2_python and dds directories, and the workspace .venv with Cyclone DDS, pyte and wcwidth. On existing installations run `uv pip install --python ../.venv/bin/python pyte==0.8.2 wcwidth==0.2.13` once. Select the drone-swarm-research checkout when prompted. For the optional guest install Docker, Git and OpenSSH. Initial image construction needs internet access. The upstream packages below cover the aircraft only.
 
 ```sh
 ./tools/go2-python -m unittest discover -s tests
 ./tools/go2-python tools/go2_bench.py --profile --render
+./tools/go2-python tools/go2_validate.py
 ./tools/guide  # rebuild the PDF with Chromium
 ```
 
