@@ -920,7 +920,8 @@ class Lab(W.QMainWindow):
                 self.controls()
                 return True
             if (key in (Q.Qt.Key_W, Q.Qt.Key_A, Q.Qt.Key_S, Q.Qt.Key_D,
-                        Q.Qt.Key_Q, Q.Qt.Key_E, Q.Qt.Key_Up, Q.Qt.Key_Down)
+                        Q.Qt.Key_Q, Q.Qt.Key_E, Q.Qt.Key_Up, Q.Qt.Key_Down,
+                        Q.Qt.Key_Left, Q.Qt.Key_Right)
                     and not (event.modifiers() & ~Q.Qt.KeypadModifier)
                     and self.piloting()):
                 # Route before combo boxes, lists and tables consume the key.
@@ -944,7 +945,8 @@ class Lab(W.QMainWindow):
                 held(Q.Qt.Key_W) - held(Q.Qt.Key_S),
                 held(Q.Qt.Key_A) - held(Q.Qt.Key_D),
                 held(Q.Qt.Key_Up) - held(Q.Qt.Key_Down),
-                held(Q.Qt.Key_Q) - held(Q.Qt.Key_E),
+                (held(Q.Qt.Key_Q) or held(Q.Qt.Key_Left))
+                - (held(Q.Qt.Key_E) or held(Q.Qt.Key_Right)),
             ],
             float,
         )
@@ -1198,7 +1200,7 @@ class Lab(W.QMainWindow):
             (
                 "Left drag to move    Right drag to rotate"
                 if self.mode3.currentText() == "Placement"
-                else "WASD move    Q/E turn    Up/Down altitude"
+                else "WASD move    Left/Right or Q/E turn    Up/Down altitude"
                 + "    " + self.shortcut_label("Next drone", "Switch aircraft")
                 if e.manual
                 else f.phase

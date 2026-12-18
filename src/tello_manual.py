@@ -133,7 +133,9 @@ class Pilot:
         index = self.index
         if not sim.flying[index] or sim.radio.descending[index]:
             return
-        turn = pressed(glfw.KEY_Q)-pressed(glfw.KEY_E)
+        turn = (pressed(glfw.KEY_Q) or pressed(glfw.KEY_LEFT)) - (
+            pressed(glfw.KEY_E) or pressed(glfw.KEY_RIGHT)
+        )
         forward = pressed(glfw.KEY_W)-pressed(glfw.KEY_S)
         left = pressed(glfw.KEY_A)-pressed(glfw.KEY_D)
         climb = pressed(glfw.KEY_UP)-pressed(glfw.KEY_DOWN)
