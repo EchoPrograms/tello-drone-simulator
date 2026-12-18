@@ -397,7 +397,7 @@ class Window:
             line(22,f"{index+1} {sim.colors[index]}   Next [Tab]","next")
             line(23,("Land selected" if sim.flying[index] else "Take off")+"   [T]","takeoff")
             prompt = ("Left drag: move    Right drag: rotate" if self.pilot.edit
-                      else "WASD: fly    Q/E: yaw    Up/Down: altitude")
+                      else "WASD: fly    Left/Right or Q/E: yaw    Up/Down: altitude")
             if width-self.sidebar<500:
                 prompt = prompt.replace("    ","\n")
             detail = self.pilot.notice or f"{sim.colors[index]}    {sim.xyz[index,2]:.2f} m"

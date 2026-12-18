@@ -68,6 +68,20 @@ class InputTests(unittest.TestCase):
         self.assertFalse(self.w.keys)
         self.assertFalse(any(self.e.pilot_input[1]))
 
+    def test_yaw_arrows_and_aliases(self):
+        self.w.c["controller_gain"] = 0.5
+        for arrow, alias, yaw in ((Qt.Key_Left, Qt.Key_Q, 0.5),
+                                  (Qt.Key_Right, Qt.Key_E, -0.5)):
+            QTest.keyPress(self.selector, arrow)
+            self.assertEqual(self.e.pilot_input, (1, (0, 0, 0, yaw)))
+            QTest.keyPress(self.selector, alias)
+            self.assertEqual(self.e.pilot_input[1][3], yaw)
+            QTest.keyRelease(self.selector, arrow)
+            self.assertEqual(self.e.pilot_input[1][3], yaw)
+            QTest.keyRelease(self.selector, alias)
+            self.assertFalse(any(self.e.pilot_input[1]))
+            self.assertEqual(self.selector.currentIndex(), 1)
+
     def test_editor_and_normal_navigation(self):
         self.editor.setFocus()
         QTest.keyClick(self.editor, Qt.Key_Up)

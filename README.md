@@ -112,7 +112,7 @@ To reproduce the demos, choose **Arrow**, **Centralized** and one cycle. Use **S
 ### Flying and editing
 
 M enters or leaves manual mode. T toggles takeoff and landing on the selected
-aircraft. Use WASD to translate, Q/E for yaw and Up/Down for height.
+aircraft. Use WASD to translate, Left/Right or Q/E for yaw and Up/Down for height.
 Press C or select a Fleet row to switch aircraft. Release and press movement
 keys again after switching or returning to the window. In manual flight,
 keyboard movement takes priority over list and selector navigation. Open
@@ -280,7 +280,7 @@ illustrative tuning values, not measurements from DJI.
 
 Run `./tello-sim` without arguments. The simulator runs without ROS or a web server. Press **M**, then **T** to take off with
 drone 1. Press **V** to see the downward feed. Use **X** for Raw or Both,
-then move with **WASD** and turn with **Q/E** to see motion blur. Press
+then move with **WASD** and turn with **Left/Right** or **Q/E** to see motion blur. Press
 **L** to land. For an automatic flight use `./tello-sim column --camera-fps 10`
 and press **V**. Use **C** to switch cameras. Keep simulation speed at 1×
 when comparing with real-time footage.
@@ -319,7 +319,7 @@ the pad and requires 40 cm horizontal spacing. Tab cycles aircraft.
 M or the Manual flight button toggles piloting. Switching it off leaves
 airborne drones holding their positions. T toggles takeoff or
 landing for the selected aircraft. W/S fly forward/back, A/D strafe,
-Q/E turn, and the up/down arrows control altitude. The arrow over the
+Left/Right or Q/E turn, and the up/down arrows control altitude. The arrow over the
 selected drone shows its heading. Other airborne aircraft hold position.
 L lands the fleet. R resets to the inward-facing X. Use the sidebar
 speed control in manual mode because S flies backwards.
