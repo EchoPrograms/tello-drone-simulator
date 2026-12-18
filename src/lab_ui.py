@@ -128,6 +128,7 @@ class Lab(W.QMainWindow):
         self.top = False
         self.drag = None
         self.keys = set()
+        self.in_placement = False
         self.views = []
         self.review = None
         self.other = None
@@ -205,11 +206,12 @@ class Lab(W.QMainWindow):
         if self.c.get("go2"):
             self.mode3.addItem("Follow Go2")
         self.mode3.currentTextChanged.connect(self.view_changed)
+        self.viewport.setFocusPolicy(Q.Qt.ClickFocus)
         self.viewport.mousePressEvent = self.press
         self.viewport.mouseMoveEvent = self.move
         self.viewport.mouseDoubleClickEvent = self.follow
         self.viewport.wheelEvent = self.zoom
-        self.lift = button("Takeoff / land", lambda: e.post("toggle"))
+        self.lift = button("Takeoff / land", lambda: e.post("toggle", e.index))
         self.lift.setToolTip(
             "Enter manual mode and press T to take off or land the selected drone"
         )
@@ -230,7 +232,7 @@ class Lab(W.QMainWindow):
         )
         self.center.layout().itemAt(0).widget().layout().addStretch()
         self.which = combo([])
-        self.which.currentIndexChanged.connect(lambda i: setattr(e, "index", max(0, i)))
+        self.which.currentIndexChanged.connect(self.select_aircraft)
         self.inspect = Readings(["Signal", "Reading"], 10)
         self.inspect.horizontalHeader().hide()
         self.inspect.setFixedHeight(224)
@@ -241,7 +243,7 @@ class Lab(W.QMainWindow):
             ["Processed", "Raw", "Threshold", "Flow", "Front", "Detection"]
         )
         self.linkbtn = button("Disconnect", lambda: e.post("link", e.index))
-        self.cutbtn = button("Cut motors", lambda: e.post("cut"))
+        self.cutbtn = button("Cut motors", lambda: e.post("cut", e.index))
         self.cutbtn.setObjectName("land")
         self.right = column(
             title("Aircraft"),
@@ -275,7 +277,9 @@ class Lab(W.QMainWindow):
             ],
             5,
         )
-        self.fleet.cellClicked.connect(lambda i, j: self.which.setCurrentIndex(i))
+        self.fleet.currentCellChanged.connect(
+            lambda i, *_: self.which.setCurrentIndex(i) if i >= 0 else None
+        )
         self.which.currentIndexChanged.connect(self.fleet.selectRow)
         self.tabs.addTab(self.fleet, "Fleet")
         self.graph = TelemetryChart()
@@ -408,6 +412,7 @@ class Lab(W.QMainWindow):
         for (_, sel), mode in zip(self.views[:5], self.prefs.get("feeds", [])):
             sel.setCurrentText(mode)
         self.menus()
+        W.QApplication.instance().installEventFilter(self)
         self.history_time = -1
         self.fps = self.rtf = 0.0
         self.frames = 0
@@ -505,7 +510,7 @@ class Lab(W.QMainWindow):
                 ("Land", "L", lambda: e.post("land")),
                 ("Reset", "R", self.reset),
                 ("Manual", "M", self.manual),
-                ("Lift or land", "T", lambda: e.post("toggle")),
+                ("Lift or land", "T", lambda: e.post("toggle", e.index)),
                 ("Collision demo", "K", lambda: self.start(preset("collision-demo"))),
                 ("Toggle leader monitor", "F6", lambda: e.post("monitor")),
             ],
@@ -540,7 +545,7 @@ class Lab(W.QMainWindow):
                     "C",
                     lambda: self.which.setCurrentIndex((e.index + 1) % 5),
                 ),
-                ("Placement", "P", lambda: self.mode3.setCurrentText("Placement")),
+                ("Placement", "P", lambda: self.mode3.setCurrentText("Orbit" if self.in_placement else "Placement")),
                 ("Camera grid", "V", lambda: self.tabs.setCurrentIndex(2)),
             ],
             "Research": [
@@ -575,6 +580,8 @@ class Lab(W.QMainWindow):
                 act = menu.addAction(text)
                 act.setShortcut(self.prefs.get("keys", {}).get(text, key))
                 act.triggered.connect(lambda checked=False, fn=fn: fn())
+                if text in ("Manual", "Lift or land", "Next drone", "Pause", "Placement"):
+                    act.setAutoRepeat(False)
                 self.actions[text] = act
         background = self.actions["Light background"]
         background.setCheckable(True)
@@ -626,13 +633,19 @@ class Lab(W.QMainWindow):
         if self.review:
             self.rate = 0 if self.rate else 1
         else:
+            self.clear_controls()
             self.engine.post("pause")
 
     def manual(self):
         if self.review:
             return
-        if self.mode3.currentText() == "Placement":
+        if self.in_placement:
             self.mode3.setCurrentText("Orbit")
+            if self.engine.manual:
+                self.viewport.setFocus()
+                return
+        self.clear_controls()
+        self.viewport.setFocus()
         self.engine.post("launch", "idle" if self.engine.manual else "manual", None)
 
     def launch(self, *a):
@@ -661,6 +674,7 @@ class Lab(W.QMainWindow):
             self.mode3.setCurrentText("Orbit")
         self.args.control = self.mode.currentText()
         self.args.cycles = self.cycles.value()
+        self.clear_controls()
         self.engine.post("launch", "script-0", item)
 
     def layout_update(self, data, index=-1):
@@ -746,6 +760,7 @@ class Lab(W.QMainWindow):
         self.reset()
 
     def reset(self):
+        self.clear_controls()
         self.live()
         self.mat.setCurrentIndex(0)
         self.routines.clearSelection()
@@ -779,8 +794,10 @@ class Lab(W.QMainWindow):
             self.compare()
             return
         self.top = name in ("Top down", "Placement")
-        if name == "Placement" and self.engine.active and not self.engine.paused:
-            self.engine.post("pause")
+        if self.in_placement != (name == "Placement"):
+            self.in_placement = name == "Placement"
+            self.clear_controls()
+            self.engine.post("placement", self.in_placement)
         self.focus = self.engine.index if name == "Follow" else None
 
     def home(self):
@@ -858,24 +875,65 @@ class Lab(W.QMainWindow):
                 self.renderer.cam.distance * 0.9 ** (e.angleDelta().y() / 120), 0.26, 25
             )
 
-    def keyPressEvent(self, event):
-        self.keys.add(event.key())
-        super().keyPressEvent(event)
+    def select_aircraft(self, index):
+        self.keys.clear()
+        self.engine.pilot_input = (max(0, index), (0., 0., 0., 0.))
 
-    def keyReleaseEvent(self, event):
-        self.keys.discard(event.key())
-        super().keyReleaseEvent(event)
+    def clear_controls(self):
+        self.keys.clear()
+        self.engine.pilot_input = (self.engine.index, (0., 0., 0., 0.))
+
+    def piloting(self):
+        app = W.QApplication
+        return (
+            self.engine.manual and not self.engine.paused and not self.review
+            and not self.in_placement and self.isActiveWindow()
+            and not app.activePopupWidget() and not app.activeModalWidget()
+            and not isinstance(app.focusWidget(), (
+                W.QLineEdit, W.QAbstractSpinBox, W.QKeySequenceEdit
+            ))
+        )
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == Q.QEvent.WindowDeactivate and obj is self:
+            self.clear_controls()
+        elif kind in (Q.QEvent.KeyPress, Q.QEvent.KeyRelease, Q.QEvent.ShortcutOverride):
+            if not isinstance(obj, W.QWidget) or obj.window() is not self:
+                return False
+            key = event.key()
+            if (kind == Q.QEvent.KeyRelease and key in self.keys
+                    and not event.isAutoRepeat()):
+                # Key-up may arrive on a different widget or with a modifier.
+                self.keys.discard(key)
+                self.controls()
+                return True
+            if (key in (Q.Qt.Key_W, Q.Qt.Key_A, Q.Qt.Key_S, Q.Qt.Key_D,
+                        Q.Qt.Key_Q, Q.Qt.Key_E, Q.Qt.Key_Up, Q.Qt.Key_Down)
+                    and not (event.modifiers() & ~Q.Qt.KeypadModifier)
+                    and self.piloting()):
+                # Route before combo boxes, lists and tables consume the key.
+                event.accept()
+                if kind == Q.QEvent.KeyPress and not event.isAutoRepeat():
+                    self.keys.add(key)
+                    self.controls()
+                return True
+        return False
 
     def controls(self):
+        if not self.piloting():
+            self.clear_controls()
+            return
+
         def held(k):
             return int(k in self.keys)
 
         axes = np.array(
             [
-                held(87) - held(83),
-                held(65) - held(68),
+                held(Q.Qt.Key_W) - held(Q.Qt.Key_S),
+                held(Q.Qt.Key_A) - held(Q.Qt.Key_D),
                 held(Q.Qt.Key_Up) - held(Q.Qt.Key_Down),
-                held(81) - held(69),
+                held(Q.Qt.Key_Q) - held(Q.Qt.Key_E),
             ],
             float,
         )
@@ -886,10 +944,8 @@ class Lab(W.QMainWindow):
                 stick = np.array([-v, -u, -y, -x])
                 d = self.c["deadzone"]
                 axes += np.sign(stick) * np.maximum(0, abs(stick) - d) / (1 - d)
-        self.engine.sticks = (
-            np.clip(axes * self.c["controller_gain"], -1, 1)
-            if self.isActiveWindow()
-            else np.zeros(4)
+        self.engine.pilot_input = (
+            self.engine.index, tuple(np.clip(axes * self.c["controller_gain"], -1, 1))
         )
 
     def map(self, f, flags):
@@ -1005,7 +1061,7 @@ class Lab(W.QMainWindow):
         if not self.review and f.t - self.history_time >= 0.095:
             self.hist.append(f)
             self.history_time = f.t
-        if e.manual:
+        if e.manual or self.keys:
             self.controls()
         if now - self.wall > 0.6:
             self.fps = self.frames / (now - self.wall)
@@ -1124,7 +1180,7 @@ class Lab(W.QMainWindow):
         moving = bool(f.gait and f.gait != "Stand")
         self.actions["Pause"].setEnabled(bool(e.active or self.review or moving or e.paused))
         self.actions["Land"].setEnabled(e.active and not self.review)
-        self.actions["Lift or land"].setEnabled(e.manual)
+        self.actions["Lift or land"].setEnabled(e.manual and not self.in_placement)
         self.actions["Export ROS 2 bag"].setEnabled(bool(self.review))
         self.actions["Validate with held-out CSV"].setEnabled(bool(self.review))
         self.export_btn.setEnabled(bool(self.review))
@@ -1135,7 +1191,7 @@ class Lab(W.QMainWindow):
         self.runbtn.setEnabled(not self.review and self.routines.currentRow() >= 0)
         self.stopbtn.setEnabled(not self.review and e.active)
         self.pause.setEnabled(bool(self.review or e.active or moving or e.paused))
-        self.lift.setEnabled(bool(e.manual and not self.review))
+        self.lift.setEnabled(bool(e.manual and not self.review and not self.in_placement))
         self.lift.setText("Land drone" if f.flying[i] else "Take off")
         self.linkbtn.setText("Disconnect" if f.links[i] else "Reconnect")
         self.linkbtn.setEnabled(not self.review)
@@ -1150,7 +1206,7 @@ class Lab(W.QMainWindow):
             dog + (
                 "Left drag to move    Right drag to rotate"
                 if self.mode3.currentText() == "Placement"
-                else "WASD move    Q/E turn    Arrows climb / descend"
+                else "WASD move    Q/E turn    Up/Down altitude    C switch aircraft"
                 if e.manual
                 else f.phase
                 if e.active or self.review
@@ -1558,6 +1614,8 @@ class Lab(W.QMainWindow):
         W.QMessageBox.information(self, "Walkthrough   /   Help to advance", msg)
 
     def closeEvent(self, event):
+        W.QApplication.instance().removeEventFilter(self)
+        self.clear_controls()
         self.timer.stop()
         self.watcher.stop()
         self.engine.post("quit")

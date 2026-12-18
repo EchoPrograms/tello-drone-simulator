@@ -12,9 +12,10 @@ class Manual(Pilot):
     def fly(self):
         while True:
             self.sim.sleep(0.02)
-            self.index = self.window.index
-            if self.sim.flying[self.index]:
-                self.sim.net.send(self.index, "sticks", tuple(self.window.sticks))
+            # Sample the recipient and axes together across the UI thread boundary.
+            self.index, sticks = self.window.pilot_input
+            if self.sim.flying[self.index] and not self.sim.radio.descending[self.index]:
+                self.sim.net.send(self.index, "sticks", sticks)
 
 
 def snapshot(s):
@@ -71,8 +72,8 @@ class Engine(threading.Thread):
         self.builtins = names
         self.execute = run
         self.actions = queue.Queue()
-        self.index = 0
-        self.sticks = np.zeros(4)
+        self.pilot_input = (0, (0., 0., 0., 0.))
+        self.placement_pause = False
         self.pending = "idle"
         self.paused = self.stop = self.active = self.manual = False
         self.reset_requested = True
@@ -91,7 +92,12 @@ class Engine(threading.Thread):
         self.hook = None
         self.settle_until = 0.0
 
+    @property
+    def index(self):
+        return self.pilot_input[0]
+
     def attach(self, s):
+        self.placement_pause = False
         self.sim = s
         self.settle_until = 0.0
         self.stop = False
@@ -132,7 +138,13 @@ class Engine(threading.Thread):
                 self.stop = True
                 self.paused = False
                 self.reset_requested = True
+            elif name == "placement":
+                if a[0] and self.active and not self.paused:
+                    self.placement_pause = self.paused = True
+                elif not a[0] and self.placement_pause:
+                    self.placement_pause = self.paused = False
             elif name == "pause":
+                self.placement_pause = False
                 self.paused = not self.paused
             elif name == "go2" and self.sim.dog:
                 self.sim.dog.mode = a[0]
@@ -146,7 +158,7 @@ class Engine(threading.Thread):
                 self.paused = False
                 self.stop = True
             elif name == "toggle" and self.manual:
-                self.pilot.index = self.index
+                self.pilot.index = a[0]
                 self.pilot.toggle_flight()
             elif name == "place" and (not self.active or self.paused):
                 i, xy, yaw = a
@@ -160,8 +172,8 @@ class Engine(threading.Thread):
                 i = a[0]
                 self.sim.radio.link[i] = not self.sim.radio.link[i]
                 self.publish()
-            elif name == "cut" and self.sim.flying[self.index]:
-                self.sim.cut_motors(self.index)
+            elif name == "cut" and self.sim.flying[a[0]]:
+                self.sim.cut_motors(a[0])
             elif name == "monitor":
                 self.sim.radio.monitor = not self.sim.radio.monitor
             elif name == "network":
