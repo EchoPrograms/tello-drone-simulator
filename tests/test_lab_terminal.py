@@ -32,6 +32,26 @@ class WorkstationTests(unittest.TestCase):
                 send.assert_called_with(raw)
         terminal.close()
 
+    def test_terminal_glyphs_follow_cursor_grid(self):
+        import pyte
+        terminal = Terminal()
+        terminal.resize(830, 130)
+        terminal.show()
+        self.app.processEvents()
+        terminal.message = ""
+        stream = pyte.Stream(terminal.screen)
+        stream.feed("x" * 70 + "\r\n" + " " * 69 + "x")
+        image = terminal.viewport().grab().toImage()
+        # Identical glyphs at column 0 and 69 must have identical ink,
+        # regardless of the preceding text or a style change.
+        def cell(col, row):
+            return image.copy(6 + terminal.dx * col, 3 + row * terminal.dy,
+                              terminal.dx, terminal.dy)
+        self.assertNotEqual(cell(0, 0), cell(0, 1))
+        self.assertEqual(cell(0, 0), cell(69, 0))
+        self.assertEqual(cell(0, 0), cell(69, 1))
+        terminal.close()
+
     def test_no_stale_rows_after_resize(self):
         screen = Screen(24, 10, lambda _: None)
         for i in range(6):

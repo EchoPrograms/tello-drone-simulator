@@ -392,7 +392,13 @@ class Terminal(W.QAbstractScrollArea):
                 font.setUnderline(under)
                 p.setFont(font)
                 p.setPen(G.QColor(fg))
-                p.drawText(x, y + self.baseline, "".join(line[i].data for i in ids))
+                # Qt lays out strings with fractional advances. The PTY, caret
+                # and selection use integer cells, so anchor each glyph to its
+                # own column, including after wide characters or ANSI changes.
+                for i in ids:
+                    glyph = line[i].data
+                    if glyph and (glyph != " " or under):
+                        p.drawText(6 + i * self.dx, y + self.baseline, glyph)
         cursor = screen.cursor
         row = cursor.y + len(screen.history) - top
         if self.proc and not cursor.hidden and row < screen.lines:
