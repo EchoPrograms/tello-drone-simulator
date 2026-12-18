@@ -111,3 +111,84 @@ class PerformanceChecks(TestCase):
                     expected, points[-1], color, cv2.MARKER_TILTED_CROSS, 12, 1
                 )
             np.testing.assert_array_equal(actual, expected)
+
+    def test_camera_workers_match_serial_noise_and_timing(self):
+        from copy import deepcopy
+
+        from lab_physics import POOL
+
+        sim, _ = setup()
+        sim.sleep(0.2)
+        cam = sim.camera
+        cam.record(
+            sim.data.time,
+            sim.data.cam_xpos[sim.down_ids],
+            sim.data.cam_xmat[sim.down_ids],
+        )
+        other = deepcopy(cam)
+        sensor = POOL.submit(cam.rng.standard_normal, (240, 320), dtype=np.float32)
+        noise = POOL.submit(
+            sim.hw.vision_rng.standard_normal, (240, 320), dtype=np.float32
+        )
+        image, dt = cam.capture(0, sim.mat, sim.shades, sensor)
+        reference, expected_dt = other.capture(0, sim.mat, sim.shades)
+        np.testing.assert_array_equal(image, reference)
+        self.assertEqual(dt, expected_dt)
+        self.assertEqual(cam.rng.bit_generator.state, other.rng.bit_generator.state)
+        actual = sim.hw.image(0, image, dt, noise)
+        # Replay the exact seed and sensor state for the serial image stage.
+        clone, _ = setup()
+        clone.sleep(0.2)
+        expected = clone.hw.image(0, reference, expected_dt)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(
+            sim.hw.vision_rng.bit_generator.state,
+            clone.hw.vision_rng.bit_generator.state,
+        )
+
+    def test_swarm_filter_matches_individual_predictions(self):
+        from copy import deepcopy
+
+        sim, _ = setup()
+        filt = sim.hw.filters
+        rng = np.random.default_rng(33)
+        gyro = rng.normal(size=(5, 3))
+        filt.air.specific[:] = rng.normal(size=(5, 3))
+        active = np.array([True, False, True, False, True])
+        for i in (0, 1, 4):
+            filt.expose(i, filt.air.position[i])
+        original = deepcopy(filt)
+        filt.predict(gyro, active)
+        for i in range(5):
+            ref = deepcopy(original)
+            if active[i]:
+                ref.predict(gyro, np.arange(5) == i)
+            np.testing.assert_array_equal(filt.P[i], ref.P[i])
+            np.testing.assert_array_equal(filt.cross[i], ref.cross[i])
+
+    def test_replay_history_is_bounded_and_reversible(self):
+        from unittest.mock import Mock
+
+        from lab_playback import Playback
+
+        replay = Playback.__new__(Playback)
+        replay._window = {}
+        replay.get = Mock(side_effect=lambda i, video: i)
+        replay.events = [[str(i // 2), i] for i in range(400)]
+        replay._event_times = [float(row[0]) for row in replay.events]
+        replay._ordered = True
+        for j in (0, 180, 181, 180, 179, 2, 150):
+            self.assertEqual(
+                list(replay.history(j)), list(range(max(0, j - 110), j + 1))
+            )
+            self.assertEqual(
+                replay.events_at(j),
+                [e for e in replay.events if float(e[0]) <= j][-80:],
+            )
+        self.assertLessEqual(replay.get.call_count, 230)
+        replay._ordered = False
+        replay.events.reverse()
+        replay._event_times.reverse()
+        self.assertEqual(
+            replay.events_at(60), [e for e in replay.events if float(e[0]) <= 60][-80:]
+        )

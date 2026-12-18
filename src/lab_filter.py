@@ -4,6 +4,22 @@ import cv2
 import numpy as np
 
 
+_IDENTITY = {n: np.eye(n) for n in (1, 2, 15, 20)}
+_TRANSITION = np.eye(15)
+_TRANSITION[:3, 3:6] = np.eye(3) * 0.01
+_TRANSITION[6:9, 12:] = -0.01 * np.eye(3)
+
+
+def skew_batch(v):
+    """One independent 3x3 cross-product matrix per row."""
+    x, y, z = v.T
+    result = np.zeros((len(v), 3, 3))
+    result[:, 0, 1], result[:, 0, 2] = -z, y
+    result[:, 1, 0], result[:, 1, 2] = z, -x
+    result[:, 2, 0], result[:, 2, 1] = -y, x
+    return result
+
+
 def skew(v):
     x, y, z = v
     return np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
@@ -60,17 +76,33 @@ class Filter:
             self.flow_ticks[flying, None] + 0.5
         )
         self.flow_ticks[flying] += 1
-        for i in np.flatnonzero(flying):
-            F = np.eye(15)
-            F[:3, 3:6] = np.eye(3) * 0.01
+        active = np.flatnonzero(flying)
+        if not len(active):
+            return
+        if len(active) == 1:
+            # Avoid array gathers and batch construction for single-drone flights.
+            i = active[0]
+            F = _TRANSITION.copy()
             F[3:6, 6:9] = -0.01 * a.rotation[i] @ skew(a.specific[i])
             F[3:6, 9:12] = -0.01 * a.rotation[i]
             F[6:9, 6:9] -= 0.01 * skew(omega[i])
-            F[6:9, 12:] = -0.01 * np.eye(3)
             self.P[i] = F @ self.P[i] @ F.T + self.Q
-
             if self.pending[i]:
                 self.cross[i] = F @ self.cross[i]
+            return
+
+        # Batch the independent 15-state predictions without mixing aircraft
+        # or advancing inactive filters. Keep the same multiplication order.
+        F = np.broadcast_to(_TRANSITION, (len(active), 15, 15)).copy()
+        R = -0.01 * a.rotation[active]
+        F[:, 3:6, 6:9] = R @ skew_batch(a.specific[active])
+        F[:, 3:6, 9:12] = R
+        F[:, 6:9, 6:9] -= 0.01 * skew_batch(omega[active])
+        self.P[active] = F @ self.P[active] @ F.swapaxes(1, 2) + self.Q
+        pending = self.pending[active]
+        if pending.any():
+            ids = active[pending]
+            self.cross[ids] = F[pending] @ self.cross[ids]
 
     def expose(self, i, pos):
         columns = [0, 1, 3, 4, 8]
@@ -104,9 +136,15 @@ class Filter:
         P = self.P[i]
         if self.pending[i]:
             C = self.cross[i]
-            P = np.block([[P, C], [C.T, self.frame_cov[i]]])
+            joint = np.empty((20, 20))
+            joint[:15, :15], joint[:15, 15:] = P, C
+            joint[15:, :15], joint[15:, 15:] = C.T, self.frame_cov[i]
+            P = joint
         n = len(P)
-        S = P[j, j] + np.eye(len(r)) * std**2
+        identity = _IDENTITY.get(len(r))
+        if identity is None:
+            identity = np.eye(len(r))
+        S = P[j, j] + identity * std**2
         if not np.isfinite(r).all() or r @ np.linalg.solve(S, r) > gate:
             return False
         K = np.linalg.solve(S, P[j]).T
@@ -117,9 +155,9 @@ class Filter:
         a.rotation[i] = a.rotation[i] @ cv2.Rodrigues(dx[6:9])[0]
         self.ab[i] += dx[9:12]
         self.gb[i] += dx[12:15]
-        G = np.eye(n)
+        G = _IDENTITY[n].copy()
         G[6:9, 6:9] -= 0.5 * skew(dx[6:9])
-        A = np.eye(n)
+        A = _IDENTITY[n].copy()
         A[:, j] -= K
         cov = G @ (A @ P @ A.T + std**2 * K @ K.T) @ G.T
         cov = (cov + cov.T) * 0.5

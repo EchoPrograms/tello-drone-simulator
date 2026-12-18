@@ -1,6 +1,7 @@
 """Time-indexed playback and exports. No live flight commands."""
 
 import csv, json
+from bisect import bisect_right
 from pathlib import Path
 from types import SimpleNamespace
 import cv2 as cv
@@ -42,7 +43,11 @@ class Playback:
         self.frames = list(lines("frames.jsonl"))
         self.tools = list(lines("instruments.jsonl"))
         with (self.path / "commands.csv").open() as stream:
-            self.events = list(csv.reader(stream))[1:]
+            self.events = [row for row in list(csv.reader(stream))[1:] if row]
+        self._event_times = [float(row[0]) for row in self.events]
+        # Preserve file order for stitched or edited logs with backward jumps.
+        self._ordered = all(a <= b for a, b in zip(self._event_times, self._event_times[1:]))
+        self._window = {}
         self.metrics = np.genfromtxt(
             self.path / "metrics.csv", delimiter=",", skip_header=1, ndmin=2
         )
@@ -56,6 +61,21 @@ class Playback:
             )
         self.times = np.array([x[0] for x in self.frames[:n]])
         self.n = n
+
+    def history(self, j):
+        """Reuse only the overlapping telemetry frames, never decoded video."""
+        previous = self._window
+        self._window = {
+            i: previous[i] if i in previous else self.get(i, video=False)
+            for i in range(max(0, j - 110), j + 1)
+        }
+        return self._window.values()
+
+    def events_at(self, t):
+        if self._ordered:
+            end = bisect_right(self._event_times, t)
+            return self.events[max(0, end - 80):end]
+        return [e for stamp, e in zip(self._event_times, self.events) if stamp <= t][-80:]
 
     def get(self, j, video=True):
         import copy
@@ -73,7 +93,7 @@ class Playback:
         f.target, f.cov, f.tof, f.wake, f.rssi, f.v, f.acc = map(
             np.array, self.tools[j][:7]
         )
-        f.events = [e for e in self.events if e and float(e[0]) <= t][-80:]
+        f.events = self.events_at(t)
         f.track = [copy.copy(a) for a in f.track]
         if len(self.tools[j]) > 7:
             info = self.tools[j][7]

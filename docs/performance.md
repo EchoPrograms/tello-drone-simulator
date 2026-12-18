@@ -1,6 +1,33 @@
 # Go2 performance measurements
 
-## Current Lab revision
+## Active swarm, Go2 instruments and replay
+
+The baseline for this pass is `6f40363`. The 20× target was exceeded for adjacent replay steps. Live simulation remains below that target.
+
+| Work measured | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Five aircraft taking off and hovering with a walking Go2 | 2.004 s | 1.682 s | 1.19× |
+| Go2 RGB, JPEG, LiDAR and Qt update, fresh frame | 10.44 ms | 5.88 ms | 1.78× |
+| Same update, unchanged paused scene | 10.58 ms | 0.012 ms | ~880× |
+| Forward replay step, telemetry and event history | 7.71 ms | 0.072 ms | ~108× |
+| Reverse replay step, telemetry and event history | 8.10 ms | 0.078 ms | ~104× |
+
+Run these commands from the fork. To compare with an earlier source tree, use the same workload script, runtime, SDK, GPU, power profile and drone research checkout on both builds.
+
+```sh
+./tools/go2-python tools/go2_workloads.py
+./tools/go2-python tools/go2_workloads.py --verify
+```
+
+The flight and instrument rows use medians from three interleaved runs of each revision. The flight uses seed 42, realistic aircraft positioning and a clean radio profile. Timing starts after a 0.6 s settle. All five aircraft take off, the Go2 walks for two seconds and the scene runs another two seconds with Stand selected. The flight timer excludes GUI work and verification hashing.
+
+The instrument test times 39 updates after warmup with a 1280 × 720 RGB camera, JPEG encoding, 6,400 rays and two 700 × 245 Qt panels. OpenGL stays on the UI thread. A worker casts rays from the detached pose while the GPU renders. Identical paused scenes reuse rendered output and still publish new packets. The timings exclude SSH, Docker and the compositor.
+
+The replay test steps 38 frames in each direction through a 17-second recording with 850 injected events. Each step retains the last 111 frames of history, with a timestamp index for ordered event logs. These measurements exclude video decoding and screen painting. Large timeline jumps have less history to reuse.
+
+The verification run matched all 3,840 physics steps and 354 downward images, including the initial settle. It checks generalized positions and velocities, sensor data, controls, RPM, position estimates, charge and filter covariances. The guest JPEG and point-cloud byte streams matched. The replay check compared poses and the latest event in each history frame. These comparisons establish equivalence for the tested workloads only.
+
+## Earlier viewport and controller pass
 
 The 20× target was reached for trail projection and drawing. A full frame including simulation pose loading, 3D drawing, three trails and scaling to a Qt pixmap improved 5.42×. The tests used the same Linux workstation, application settings, model and SDK as the baseline at commit 72acb96.
 

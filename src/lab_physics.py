@@ -160,17 +160,18 @@ class Hardware:
     def ranges(self, R):
         s = self.s
         dist = np.full(5, -1.0)
+        g = np.zeros(1, np.int32)
+        normal = np.zeros(3)
         # Beam returns are weighted by off-axis angle, range and incidence.
         for i, p in enumerate(s.xyz):
             beams = []
+            origin = p - 0.014 * R[i, :, 2]
             for x, y in ((0, 0), (0.1, 0), (-0.1, 0), (0, 0.1), (0, -0.1)):
                 direction = R[i] @ [x, y, -1.0]
-                g = np.zeros(1, np.int32)
-                normal = np.zeros(3)
                 d = mj.mj_ray(
                     s.model,
                     s.data,
-                    p - 0.014 * R[i, :, 2],
+                    origin,
                     direction / np.linalg.norm(direction),
                     TOF_GROUPS,
                     True,
@@ -261,7 +262,7 @@ class Hardware:
                 :, None
             ] * normal
 
-    def image(self, i, image, dt):
+    def image(self, i, image, dt, noise_job=None):
 
         s = self.s
         c = self.c
@@ -352,8 +353,10 @@ class Hardware:
                 img, (0, 0), (int(100 * c["dirt"]), int(70 * c["dirt"])), 12, -1
             )
         sigma = np.sqrt(1.5 + 0.045 * np.maximum(0, img)) * c["noise"] / self.quality[i]
+        noise = (noise_job.result() if noise_job is not None else
+                 self.vision_rng.standard_normal(img.shape, dtype=np.float32))
         return np.clip(
-            img + self.vision_rng.standard_normal(img.shape, dtype=np.float32) * sigma,
+            img + noise * sigma,
             0,
             255,
         ).astype("uint8")
@@ -425,8 +428,12 @@ class Hardware:
             self.drops[i] += 1
             return
         start = time.perf_counter()
-        frame, dt = s.camera.capture(i, s.mat, s.shades)
-        frame = self.image(i, frame, dt)
+        # Each generator has one owner until result() returns. Both jobs
+        # finish before the next delay/drop draw, snapshot or physics tick.
+        sensor = POOL.submit(s.camera.rng.standard_normal, (240, 320), dtype=np.float32)
+        noise = POOL.submit(self.vision_rng.standard_normal, (240, 320), dtype=np.float32)
+        frame, dt = s.camera.capture(i, s.mat, s.shades, sensor)
+        frame = self.image(i, frame, dt, noise)
         self.ms[i] = (time.perf_counter() - start) * 1000
         delay = self.c["delay_ms"] * 0.001 * self.vision_rng.uniform(0.8, 1.2)
         # Center the pose on the exposure instead of the readout time.

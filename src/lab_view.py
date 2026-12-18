@@ -225,6 +225,7 @@ class Render:
         self.mat = "Original"
         self.light_background = False
         self.go2_rgb = None
+        self.rgb_sample = self.scan_sample = None
         self.loaded = self.preview = None
         self.video = None
         self.cam = mj.MjvCamera()
@@ -250,7 +251,7 @@ class Render:
         if f is self.loaded:
             return
         self.loaded = f
-        self.preview = None
+        self.preview = self.rgb_sample = self.scan_sample = None
         if f.mat != self.mat:
             self.mat = f.mat
             self.model.geom("pad_surface").matid[0] = self.model.material(f.mat).id

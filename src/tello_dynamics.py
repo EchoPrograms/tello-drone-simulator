@@ -110,9 +110,10 @@ class Airframe:
             & (np.linalg.norm(gyro, axis=1) < 0.12)
             & (np.abs(np.linalg.norm(self.specific, axis=1) - 9.81) < 0.35)
         )
-        delta[steady] += 0.009 * np.cross(
-            self.specific[steady] / 9.81, self.rotation[steady, 2]
-        )
+        if steady.any():
+            delta[steady] += 0.009 * np.cross(
+                self.specific[steady] / 9.81, self.rotation[steady, 2]
+            )
         for i in range(5):
             self.rotation[i] = self.rotation[i] @ cv2.Rodrigues(delta[i])[0]
         measured = np.clip(

@@ -73,3 +73,22 @@ class WorkstationTests(unittest.TestCase):
         self.assertEqual(n, 30)
         self.assertTrue(pacer.due(13, 60, "Fixed", 1.0))
         self.assertEqual(pacer.divisor, 1)
+
+    def test_camera_cache_follows_the_exposure_and_view(self):
+        from types import SimpleNamespace
+        from lab_ui import Lab
+
+        class Ui:
+            camera_views = {}
+            cached_image = Lab.cached_image
+            camera_frame = Lab.camera_frame
+
+        ui = Ui()
+        tr = SimpleNamespace(frame=np.zeros((24, 32), np.uint8))
+        f = SimpleNamespace(track=[tr])
+        raw = ui.camera_frame(f, 0, "Raw")
+        self.assertIs(raw, ui.camera_frame(f, 0, "Raw"))
+        self.assertIsNot(raw, ui.camera_frame(f, 0, "Threshold"))
+        tr.frame = np.full_like(tr.frame, 90)
+        self.assertTrue((ui.camera_frame(f, 0, "Raw") == 90).all())
+        self.assertTrue((ui.camera_frame(f, 0, "Threshold") == 255).all())

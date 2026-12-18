@@ -147,6 +147,7 @@ class Lab(W.QMainWindow):
         self.engine = e = Engine(flight, args, names, run)
         self.hist = deque(maxlen=150)
         self.renderer = None
+        self.camera_views = {}
         self.f = None
         self.project = None
         self.focus = None
@@ -1114,16 +1115,32 @@ class Lab(W.QMainWindow):
             else:
                 img = self.renderer.feed(f, i, self.engine)
             if img is not None:
-                return view.detect(img) if kind == "Detection" else img
+                if kind == "Front":
+                    return img
+                return self.cached_image((i, kind), img, lambda: view.detect(img))
         elif f.track[i].frame is not None:
-            return render_frame(f.track[i], kind)
-        img = np.full((240, 320, 3), (12, 22, 33), np.uint8)
-        view.label(
-            img,
-            (20, 125),
-            "Video was not recorded" if self.review else "Waiting for image",
-        )
-        return img
+            # The inspector and vision grid often show the same exposure.
+            # A new tracker image replaces the entire set of annotations.
+            tr = f.track[i]
+            return self.cached_image((i, kind), tr.frame, lambda: render_frame(tr, kind))
+
+        def placeholder():
+            img = np.empty((240, 320, 3), np.uint8)
+            cv.rectangle(img, (0, 0), (319, 239), (12, 22, 33), -1)
+            view.label(img, (20, 125), "Video was not recorded" if self.review
+                       else "Waiting for image")
+            return img
+
+        return self.cached_image(("empty", bool(self.review)), None, placeholder)
+
+    def cached_image(self, key, source, create):
+        entry = self.camera_views.get(key)
+        if entry is None or entry[0] is not source:
+            result = create()
+            result.flags.writeable = False
+            self.camera_views[key] = source, result
+            return result
+        return entry[1]
 
     def present(self, f, r, flags, i):
         if self.top:
@@ -1199,6 +1216,7 @@ class Lab(W.QMainWindow):
             if self.renderer:
                 self.renderer.close()
             prior = self.renderer.cam if self.renderer else None
+            self.camera_views.clear()
             self.renderer = view.Render(
                 f.model, self.review.config if self.review else self.c
             )
@@ -1416,7 +1434,7 @@ class Lab(W.QMainWindow):
         elif tab == 2:
             for j, (panel, sel) in enumerate(self.views):
                 tile = (
-                    self.camera_frame(f, j, sel.currentText()).copy()
+                    self.camera_frame(f, j, sel.currentText())
                     if j < 5
                     else self.map(f, flags)[0]
                 )
@@ -1426,21 +1444,27 @@ class Lab(W.QMainWindow):
                     )
                 panel.show_rgb(tile)
         elif 3 <= tab <= 6:
-            text = [
-                "\n".join(
+            # Avoid formatting other tabs' histories on each refresh.
+            if tab == 3:
+                text = "\n".join(
                     f"#{j + 1}   {f.rssi[j]:.1f} dBm    {f.metrics[j, 14]:.0f} ms   drops {f.lost[j]}   {'online' if f.links[j] else 'offline'}"
                     for j in range(5)
-                )
-                + "\n"
-                + "\n".join(
+                ) + "\n" + "\n".join(
                     "   ".join(map(str, x))
                     for x in reversed(f.events)
                     if int(x[1]) == i + 1
-                ),
-                "\n".join("    ".join(map(str, x)) for x in reversed(f.events)),
-                "\n".join(list(e.messages)[-70:]),
-                f"Rendering   {self.fps:.1f} FPS     Viewport interval   {self.pacer.divisor} tick(s)     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\nControl  100 Hz    Frame budget used by simulation  {e.load:.0%}\nDownward image synthesis (ms)   {f.metrics[:, 15].round(2)}\nCamera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}",
-            ][tab - 3]
+                )
+            elif tab == 4:
+                text = "\n".join("    ".join(map(str, x)) for x in reversed(f.events))
+            elif tab == 5:
+                text = "\n".join(list(e.messages)[-70:])
+            else:
+                text = (
+                    f"Rendering   {self.fps:.1f} FPS     Viewport interval   {self.pacer.divisor} tick(s)     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\n"
+                    f"Control  100 Hz    Frame budget used by simulation  {e.load:.0%}\n"
+                    f"Downward image synthesis (ms)   {f.metrics[:, 15].round(2)}\n"
+                    f"Camera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}"
+                )
             w = self.logs[tab - 3]
             if w.toPlainText() != text and not w.textCursor().hasSelection():
                 bar = w.verticalScrollBar()
@@ -1484,10 +1508,7 @@ class Lab(W.QMainWindow):
         if self.review:
             self.step = j
             self.review_frame = self.review.get(j)
-            self.hist = deque(
-                (self.review.get(n, False) for n in range(max(0, j - 110), j + 1)),
-                maxlen=150,
-            )
+            self.hist = deque(self.review.history(j), maxlen=150)
 
     def play(self, rate):
         if self.review:

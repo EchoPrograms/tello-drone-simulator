@@ -2,6 +2,7 @@
 
 import os
 import struct
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import glfw
@@ -18,6 +19,23 @@ from lab_dialogs import button, combo, row
 from lab_style import toolbar
 
 KEYS = "WASDQE"
+
+# A single bounded lane for sensor computation. The UI always consumes the
+# result before returning to the event loop and loading another scene.
+_SENSOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="go2-sensor")
+
+
+def _encode(rgb):
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
+
+
+def _sample_lidar(model, data, count, size):
+    pts = scan(model, data, count)
+    preview = plan(pts, *size) if size else None
+    if preview is not None:
+        preview.flags.writeable = False
+    return pts, preview
 
 
 class Panel:
@@ -370,44 +388,78 @@ class Panel:
         )
         # A video client requests one second of frames per GetImageSample.
         streaming = self.guest.connected and now < self.guest.video_until
+        video = (
+            self.camera.isChecked()
+            and (active or streaming)
+            and now - self.last_video >= 1 / int(self.rate.currentText())
+        )
+        laser = self.laser.isChecked() and now - self.last_scan >= 0.1
         if not self.camera.isChecked():
             self.rgb.setText("Camera disabled")
             self.guest.frames[b"V"] = b""
-        elif (active or streaming) and now - self.last_video >= 1 / int(
-            self.rate.currentText()
-        ):
-            self.last_video = now
+        if not self.laser.isChecked():
+            self.hits.clear()
+            self.lidar.setText("LiDAR disabled")
+        if not video and not laser:
+            return
+
+        # Render.load clears both caches for every distinct scene. Camera
+        # detail, scan density and panel size can change while paused.
+        detail = tuple(r.options.geomgroup)
+        fresh = video and (r.rgb_sample is None or r.rgb_sample[0] != detail)
+        if fresh:
             if r.go2_rgb is None:
                 r.go2_rgb = mj.Renderer(r.model, 720, 1280)
             r.go2_rgb.update_scene(r.data, "go2_rgb", scene_option=r.options)
             r.go2_rgb.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = False
-            rgb = r.go2_rgb.render()
-            gain = min(4.0, 110.0 / max(1.0, float(rgb[::12, ::12].mean())))
-            rgb = cv2.convertScaleAbs(rgb, alpha=gain)
-            if active:
-                self.rgb.show_rgb(rgb)
-            if streaming:
-                self.guest.frames[b"V"] = cv2.imencode(
-                    ".jpg", rgb[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85]
-                )[1].tobytes()
-        if not self.laser.isChecked():
-            self.hits.clear()
-            self.lidar.setText("LiDAR disabled")
-        elif now - self.last_scan >= 0.1:
+
+        scan_job = None
+        if laser:
             self.last_scan = now
-            pts = scan(r.model, r.data, int(self.density.currentText()))
+            count = int(self.density.currentText())
+            size = (
+                (int(self.span.currentText()), self.lidar.width(), self.lidar.height())
+                if active
+                else None
+            )
+            if r.scan_sample is None or r.scan_sample[0] != (count, size):
+                # update_scene has finished reading the detached pose. OpenGL
+                # uses its own scene while ray casting reads the pose.
+                scan_job = _SENSOR.submit(_sample_lidar, r.model, r.data, count, size)
+
+        jpeg_job = None
+        try:
+            if video:
+                self.last_video = now
+                if fresh:
+                    rgb = r.go2_rgb.render()
+                    gain = min(4.0, 110.0 / max(1.0, float(rgb[::12, ::12].mean())))
+                    rgb = cv2.convertScaleAbs(rgb, alpha=gain)
+                    rgb.flags.writeable = False
+                    r.rgb_sample = detail, rgb, None
+                _, rgb, jpeg = r.rgb_sample
+                if streaming and jpeg is None:
+                    jpeg_job = _SENSOR.submit(_encode, rgb)
+                if active:
+                    self.rgb.show_rgb(rgb)
+        finally:
+            if scan_job is not None:
+                r.scan_sample = (count, size), scan_job.result()
+
+        if laser:
+            pts, preview = r.scan_sample[1]
             if active:
                 self.hits.setText(f"{len(pts)} hits")
-                self.lidar.show_rgb(
-                    plan(
-                        pts,
-                        int(self.span.currentText()),
-                        self.lidar.width(),
-                        self.lidar.height(),
-                    )
-                )
+                self.lidar.show_rgb(preview)
             if self.guest.connected:
                 self.guest.frames[b"L"] = struct.pack("<d", f.t) + pts.tobytes()
+        if video and streaming:
+            if jpeg_job is not None:
+                jpeg = jpeg_job.result()
+                r.rgb_sample = detail, rgb, jpeg
+            # The transport identifies samples by object identity. Publish
+            # a new packet at every deadline even for an unchanged pose.
+            self.guest.frames[b"V"] = jpeg.tobytes()
 
     def close(self):
         self.guest.stop.set()
