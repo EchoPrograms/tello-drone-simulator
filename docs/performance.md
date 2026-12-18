@@ -1,6 +1,32 @@
 # Go2 performance measurements
 
-## Power-saving profile and frame delivery
+## Aircraft physics and downward cameras
+
+The Linux launchers use the local C extension when available. The portable Python implementation remains available with `GO2_PYTHON_ONLY=1`. Use `./tools/go2-python tools/go2_bench.py --kernels` to check which implementation loaded and time the individual operations. To compare the full flight, run `./tools/go2-python tools/go2_workloads.py` separately from the digest check.
+
+On the quiet profile, the median time for the five-drone takeoff and Go2 walk fell from **1.938 s to 1.636 s** (1.18×). The runs alternated between commit `d6c38b6` and the updated source in the order A, B, B, A, A, B. The respective ranges were 1.938–1.978 s and 1.628–1.746 s. Each completed 3,840 physics steps including warmup, with all five aircraft airborne. The earlier performance-profile reference was 1.616 s. The 2× goal for this flight is 0.808 s.
+
+The walking benchmark took 9.39 ms per 100 simulated ms, compared with the previous performance-profile measurement of 11.22 ms. The docking benchmark took 1.81 s for 11.42 simulated seconds, compared with 1.99 s on the earlier performance profile. These are individual test runs on the same computer with AC connected. Other processes, clock speeds and thermal state can change the results.
+
+| Quiet-profile median | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| One tick for all 20 powered motors | 15.3 µs | 1.7 µs | 9.0× |
+| Contact bookkeeping | 4.1 µs | 1.1 µs | 3.7× |
+| ToF sampling across all five aircraft | 224.8 µs | 120.0 µs | 1.87× |
+| Downward camera postprocessing | 489.5 µs | 268.8 µs | 1.82× |
+
+A separate Automatic viewport probe ended at 45.35 FPS and 1.004 real-time factor. None of its 2,612 timer gaps exceeded 22.22 ms. The viewport submission interval reached 37.36 ms and its p95 was 31.05 ms, so uneven delivery remains measurable.
+
+### What runs on the accelerated path
+
+- Each of the 20 motors still updates on every 2 ms physics tick. A bent propeller selects the NumPy vibration calculation to preserve the sine result. Armed state, spin-up, braking, jammed rotors, guard losses and remaining RPM after disarm are checked against the reference.
+- Contact filtering runs on the manifold returned by MuJoCo after solving. It keeps the original order and repeated points for the damage model. It never filters contacts entering the solver.
+- The downward sensor computes rolling-shutter maps and per-pixel readout in two passes. The camera uses the original OpenCV shutter integration and samples the same noise. The benchmark for postprocessing uses prepared noise and excludes shutter integration and tracking.
+- Both implementations batch ToF beam transforms and weighting. All 25 ray intersections, surface normals and conditional random draws are retained.
+
+All ten seeded digests matched the earlier implementation across `go2_validate.py` and `go2_workloads.py --verify`. The latter also matched with the C extension disabled. These are numerical regression checks for the simulated scenarios. They do not measure agreement with physical hardware.
+
+## Earlier power-saving profile and frame delivery measurements
 
 The reference was commit `415007c` on the earlier performance profile. The laptop reported `quiet` and CPU preference `power` during the new tests. AC was online and the battery reported `Not charging`. These numbers describe the power-saving profile. An unplugged battery run could differ.
 

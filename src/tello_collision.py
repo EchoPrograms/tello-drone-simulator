@@ -2,6 +2,7 @@
 
 import mujoco as mj
 import numpy as np
+import lab_kernels
 
 
 class RotorDamage:
@@ -48,15 +49,23 @@ class RotorDamage:
 
     def contacts(self, model, data):
         # Read solver impulses every physics step. Sum the manifold, not just its first point.
-        self.impulse *= 0.88 ** (self.dt / .002)
-        self.rubbing *= 0.95 ** (self.dt / .002)
-        touched = set()
+        decay = 0.88 ** (self.dt / .002)
+        slip = 0.95 ** (self.dt / .002)
         self.contacts_now = set()
         contacts = data.contact
-        if not len(contacts):
-            return
-        ids = getattr(contacts,"geom",None)
-        indices = range(len(contacts)) if ids is None else np.flatnonzero(self.relevant[ids[:,0],ids[:,1]])
+        ids = getattr(contacts, "geom", None)
+        if lab_kernels.native and ids is not None and ids.dtype == np.int32:
+            indices = lab_kernels.native.contacts(
+                ids, self.relevant, self.impulse, self.rubbing, decay, slip
+            )
+        else:
+            self.impulse *= decay
+            self.rubbing *= slip
+            if not len(contacts):
+                return
+            indices = (range(len(contacts)) if ids is None else
+                       np.flatnonzero(self.relevant[ids[:, 0], ids[:, 1]]))
+        touched = set()
         for k in indices:
             c = contacts[k]
             a, b = c.geom

@@ -69,3 +69,27 @@ if "--dock" in sys.argv:
           "simulated s", flight.data.time - start_sim)
     flight.sleep(1)
     print("position after 1 s", flight.xyz[0])
+
+if "--kernels" in sys.argv:
+    from concurrent.futures import Future
+
+    try:
+        from lab_kernels import native
+    except ModuleNotFoundError:  # Reuse this probe on pre-accelerator checkouts.
+        native = None
+    print("Native kernels", native is not None)
+    # Use an independent fixture after the normal benchmarks. Neither set
+    # of timings should change the starting conditions of the other.
+    fixture, _ = setup()
+    fixture.sleep(.25)
+    fixture.flying[:] = True
+    fixture.power.fill(.21)
+    fixture.hw.armed.fill(0.)
+    raw = np.random.default_rng(12).integers(0, 256, (240, 320), np.uint8)
+    noise = Future()
+    noise.set_result(np.random.default_rng(31).standard_normal(raw.shape, dtype=np.float32))
+    rotation = fixture.data.xmat[1:6].reshape(5, 3, 3)
+    bench("20 motor updates", fixture.hw.motor_step, 6000)
+    bench("25 ToF rays", lambda: fixture.hw.ranges(rotation), 350)
+    bench("sensor postprocessing with prepared noise",
+          lambda: fixture.hw.image(1, raw, .1, noise), 400)

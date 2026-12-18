@@ -9,6 +9,10 @@ if [[ "${1:-}" == --guest ]]; then
 fi
 base=$PWD
 ws=$(dirname "$base")
+if [[ ${GO2_PYTHON_ONLY:-0} != 1 ]] && ! ./tools/go2-kernels; then
+    echo "Go2 acceleration unavailable. Using NumPy." >&2
+    export GO2_PYTHON_ONLY=1
+fi
 export CYCLONEDDS_HOME="$ws/dds"
 export LD_LIBRARY_PATH="$CYCLONEDDS_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 python="$base/build/linux/runtime/bin/python3.10"

@@ -7,6 +7,7 @@ import time
 import cv2 as cv
 import numpy as np
 import mujoco as mj
+import lab_kernels
 from lab_config import obstacles
 from lab_filter import Filter
 from tello_dynamics import MASS, TOF_GROUPS
@@ -42,6 +43,11 @@ def _optics(focal, rolling_ms):
     scale = 1 + 0.012 * r + (1 - focal)
     time = y[:, :1] * rolling_ms / 240000
     return x[:1].copy(), y[:, :1].copy(), 160 + x * scale, 120 + y * scale, time, 1 - 0.19 * r
+
+
+_BEAMS = np.array([[0, 0, -1], [.1, 0, -1], [-.1, 0, -1],
+                   [0, .1, -1], [0, -.1, -1]], float)
+_BEAM_WEIGHT = np.array([1., .42, .42, .42, .42])
 
 
 _DOG_FACES = [
@@ -128,11 +134,17 @@ class Hardware:
             s.data.ctrl[:20].fill(0)
             return
         t = s.data.time
+        up, down = _motor_response(self.dt, self.lag.tobytes())
+        if lab_kernels.native and lab_kernels.native.motors(
+            (s.flying, s.damage.failed, s.power, self.armed, self.rpm, self.phase,
+             self.spin_delay, up, down, self.eff, self.bent, self.guard, s.data.ctrl[:20]),
+            t, self.base_rpm, self.dt * np.pi / 30, 2 * np.pi, MASS * 9.81 / 4,
+        ):
+            return
         self.armed[~s.flying] = -1
         self.armed[(self.armed < 0) & s.flying] = t
         target = self.base_rpm * np.sqrt(s.power / (MASS * 9.81 / 4))
         target *= np.clip((t - self.armed[:, None] - self.spin_delay) / 0.075, 0, 1)
-        up, down = _motor_response(self.dt, self.lag.tobytes())
         self.rpm += np.where(target > self.rpm, up, down) * (target - self.rpm)
         self.rpm[s.damage.failed] = 0
         self.phase = (self.phase + self.rpm * (self.dt * np.pi / 30)) % (2 * np.pi)
@@ -168,44 +180,35 @@ class Hardware:
         s = self.s
         dist = np.full(5, -1.0)
         g = np.zeros(1, np.int32)
-        normal = np.zeros(3)
-        # Beam returns are weighted by off-axis angle, range and incidence.
-        for i, p in enumerate(s.xyz):
-            beams = []
-            origin = p - 0.014 * R[i, :, 2]
-            for x, y in ((0, 0), (0.1, 0), (-0.1, 0), (0, 0.1), (0, -0.1)):
-                direction = R[i] @ [x, y, -1.0]
-                d = mj.mj_ray(
-                    s.model,
-                    s.data,
-                    origin,
-                    direction / np.linalg.norm(direction),
-                    TOF_GROUPS,
-                    True,
-                    i + 1,
-                    g,
-                    normal,
-                )
-                if 0 < d < 4:
-                    weight = (
-                        abs(direction @ normal)
-                        * (1 if not x + y else 0.42)
-                        / (0.04 + d * d)
-                    )
-                    beams.append((d, weight))
-            if not beams:
-                continue
-            d, w = np.array(beams).T
-            near = np.count_nonzero(np.linalg.norm(s.xyz - p, axis=1) < 0.35) - 1
-            ir = self.c["sunlight"] * self.c["window"] / 100 + 0.06 * near
-            signal = (
-                w.sum()
-                * self.c["reflectivity"]
-                * (self.floor_scale if np.max(abs(p[:2])) > 1.5 else 1)
-            )
+        # Keep the same 25 independent MuJoCo intersections and incidence
+        # normals. Batched vector products retain per-ray dot-product order.
+        directions = (R[:, None] @ _BEAMS[:, :, None])[..., 0]
+        lengths = np.sqrt(directions[..., None, :] @ directions[..., :, None])[..., 0]
+        rays = directions / lengths
+        origins = s.xyz - .014 * R[:, :, 2]
+        normals = np.zeros_like(rays)
+        hits = np.empty((5, 5))
+        for i, origin in enumerate(origins):
+            for j, ray in enumerate(rays[i]):
+                hits[i, j] = mj.mj_ray(s.model, s.data, origin, ray, TOF_GROUPS,
+                                       True, i + 1, g, normals[i, j])
+        valid = (hits > 0) & (hits < 4)
+        incidence = np.abs((directions[..., None, :] @ normals[..., :, None])[..., 0, 0])
+        weights = incidence * _BEAM_WEIGHT / (.04 + hits * hits)
+        weights[~valid] = 0
+        totals = weights.sum(axis=1)
+        weighted = (weights * hits).sum(axis=1)
+        proximity = np.linalg.norm(s.xyz[:, None] - s.xyz, axis=2)
+        nearby = np.count_nonzero(proximity < .35, axis=1) - 1
+        outside = np.max(abs(s.xyz[:, :2]), axis=1) > 1.5
+        sunlight = self.c["sunlight"] * self.c["window"] / 100
+        # Preserve conditional draws and their order for weak or lost beams.
+        for i in np.flatnonzero(valid.any(axis=1)):
+            ir = sunlight + .06 * nearby[i]
+            signal = totals[i] * self.c["reflectivity"] * (self.floor_scale if outside[i] else 1)
             if signal < 0.03 or self.rng.random() < min(0.65, ir / (signal + 1) * 0.3):
                 continue
-            z = np.average(d, weights=w)
+            z = weighted[i] / totals[i]
             dist[i] = z + self.rng.normal(
                 0, 0.002 * (1 + ir + z * z) / max(0.12, signal) ** 0.5
             )
@@ -277,10 +280,15 @@ class Hardware:
         # Row time causes a motion-dependent skew, separate from shutter integration.
         cam = s.data.cam_xmat[s.down_ids[i]].reshape(3, 3)
         vel = cam.T @ s.rates[i, :3]
-        yaw = self.mount[i] * 0.017453 + s.rates[i, 5] * time
         f = s.camera.K[0, 0] / max(0.1, s.xyz[i, 2])
-        u = u0 - y * yaw + vel[0] * f * time
-        v = v0 + x * yaw - vel[1] * f * time
+        if lab_kernels.native and u0.dtype == np.float64 and time.dtype == np.float32:
+            u, v = lab_kernels.native.rolling_maps(
+                u0, v0, time, self.mount[i], s.rates[i, 5], vel[0] * f, vel[1] * f
+            )
+        else:
+            yaw = self.mount[i] * 0.017453 + s.rates[i, 5] * time
+            u = u0 - y * yaw + vel[0] * f * time
+            v = v0 + x * yaw - vel[1] * f * time
         img = cv.remap(
             image,
             u.astype("f", copy=False),
@@ -356,9 +364,11 @@ class Hardware:
             cv.rectangle(
                 img, (0, 0), (int(100 * c["dirt"]), int(70 * c["dirt"])), 12, -1
             )
-        sigma = np.sqrt(1.5 + 0.045 * np.maximum(0, img)) * c["noise"] / self.quality[i]
         noise = (noise_job.result() if noise_job is not None else
                  self.vision_rng.standard_normal(img.shape, dtype=np.float32))
+        if lab_kernels.native and type(c["noise"]) in (float, int):
+            return lab_kernels.native.expose_pixels(img, noise, c["noise"], self.quality[i])
+        sigma = np.sqrt(1.5 + 0.045 * np.maximum(0, img)) * c["noise"] / self.quality[i]
         return np.clip(
             img + noise * sigma,
             0,

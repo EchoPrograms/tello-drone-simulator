@@ -35,9 +35,11 @@ The official Unitree model and SDK2 message types support joint control, state f
 
 The fork uses the Linux Python 3.10 runtime under build/linux/runtime, Bubblewrap, sibling unitree_mujoco, unitree_sdk2_python and dds directories, and the workspace .venv with Cyclone DDS, pyte and wcwidth. On existing installations run `uv pip install --python ../.venv/bin/python pyte==0.8.2 wcwidth==0.2.13` once. Select the drone-swarm-research checkout when prompted. For the optional guest install Docker, Git and OpenSSH. Initial image construction needs internet access. The upstream packages below cover the aircraft only.
 
+The Linux launchers build a local extension in `build/local` on first use when a C compiler (`cc`) and the bundled Python and NumPy headers are available. The extension accelerates rotor updates, contact bookkeeping and the downward cameras. The launchers use NumPy if compilation is unavailable. Set `GO2_PYTHON_ONLY=1` to force this fallback. No compiler is required in the Ubuntu guest.
+
 ```sh
 ./tools/go2-python -m unittest discover -s tests
-./tools/go2-python tools/go2_bench.py --profile --render
+./tools/go2-python tools/go2_bench.py --profile --render --kernels
 ./tools/go2-python tools/go2_validate.py
 ./tools/guide  # rebuild the PDF with Chromium
 ```

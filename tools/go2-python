@@ -2,6 +2,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 ws=$(dirname "$PWD")
+if [[ ${GO2_PYTHON_ONLY:-0} != 1 ]] && ! ./tools/go2-kernels; then
+    echo "Go2 acceleration unavailable. Using NumPy." >&2
+    export GO2_PYTHON_ONLY=1
+fi
 export CYCLONEDDS_HOME="$ws/dds" LD_LIBRARY_PATH="$ws/dds/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export TELLO_REPO="${TELLO_REPO:-$ws/../drone-swarm-research}"
 export PYTHONPATH="$PWD/src:$PWD/tests:$PWD/build/linux/runtime/lib/python3.10/site-packages:$ws/unitree_sdk2_python:$ws/.venv/lib/python3.10/site-packages"

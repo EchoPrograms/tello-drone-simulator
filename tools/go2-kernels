@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Optional local build for the bundled Python and NumPy. Publish atomically
+# so that concurrent launches never import a half-written extension.
+set -eu
+cd "$(dirname "$0")/.."
+src=src/lab_kernels.c
+inc=build/linux/runtime/include/python3.10
+np=build/linux/runtime/lib/python3.10/site-packages/numpy/_core/include
+out=build/local/_go2_kernels.so
+if [[ -f $out && $out -nt $src && $out -nt $0 && $out -nt $inc/Python.h &&
+      $out -nt $np/numpy/arrayobject.h ]]; then
+    exit 0
+fi
+command -v cc >/dev/null || exit 1
+mkdir -p build/local
+tmp=$(mktemp build/local/kernels.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+cc -I"$inc" -I"$np" -std=c11 -O3 -fPIC -shared -ffp-contract=off \
+    -fno-math-errno -fno-trapping-math "$src" -lm -o "$tmp"
+mv "$tmp" "$out"
