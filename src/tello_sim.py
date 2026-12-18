@@ -206,6 +206,8 @@ class SimFlight:
         mode = "perfect" if defaults.get("profile") == "Perfect" else "realistic"
         self.configure_position(getattr(args,"position",mode),getattr(args,"hfov",vision.DEFAULT_HFOV))
         self.floor_ids = {self.model.geom("m12").id, 0}
+        if self.dog:
+            self.floor_ids.update(self.dog.back)
         if self.config:
             from lab_physics import Hardware
             self.air.advanced=True
@@ -426,7 +428,10 @@ class SimFlight:
             touched=set()
             for contact in self.data.contact:
                 if self.floor_ids.intersection(contact.geom):
-                    i = int(max(self.model.geom_bodyid[contact.geom])) - 1
+                    support,other = contact.geom
+                    if support not in self.floor_ids:
+                        support,other = other,support
+                    i = int(self.model.geom_bodyid[other]) - 1
                     if 0 <= i < 5 and fw.descending[i]:
                         # A vertical face scraping a guard cannot support a landing.
                         normal_z = contact.frame[2] if contact.geom[0] in self.floor_ids else -contact.frame[2]
@@ -948,7 +953,7 @@ def main():
 def run(flight,args,name,window):
     control=args.control
     argv=[]
-    if name not in ("manual","idle"):
+    if name not in ("manual","idle","go2-dock"):
         item=window.running_item if window and window.running_item else launcher.preset(name)
         if not (window and window.running_item) and item["file"]=="main.py":
             item["args"] += launcher.extra_args(args)
@@ -1019,6 +1024,9 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
             window.pilot.begin(window.start_edit)
             window.start_edit = False
             window.pilot.fly()
+        elif name=="go2-dock":
+            from go2_motion import dock
+            dock(sim)
         elif name=="collision-demo":
             tello_collision.demo(sim)
         elif name.endswith(".py"):

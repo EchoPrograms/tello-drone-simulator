@@ -93,6 +93,12 @@ class Hardware:
 
     def motor_step(self):
         s = self.s
+        # At rest the entire rotor update is the identity. Do not skip
+        # residual spin-down, a failed rotor or the disarm transition.
+        if not s.flying.any() and not self.rpm.any():
+            self.armed.fill(-1)
+            s.data.ctrl[:20].fill(0)
+            return
         t = s.data.time
         self.armed[~s.flying] = -1
         self.armed[(self.armed < 0) & s.flying] = t

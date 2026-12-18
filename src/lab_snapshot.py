@@ -13,7 +13,7 @@ def groups(s):
     # mj_step leaves the last force/kinematics sample at the start of the step.
     # Preserve that exact sample for the next IMU and range measurement.
     if s.dog:
-        yield "go2", s.dog, ["mode", "drive"]
+        yield "go2", s.dog, ["mode", "drive", "started", "request"]
         yield "go2_sensors", s.data, ["sensordata"]
     yield (
         "derived",
@@ -49,7 +49,7 @@ def groups(s):
                 "jobs",
             },
         ),
-        ("damage", s.damage, {"rotor", "rails"}),
+        ("damage", s.damage, {"rotor", "rails", "relevant"}),
         ("radio", s.radio, {"transport"}),
         ("network", s.net, {"sim", "rng", "lab"}),
         (
@@ -165,10 +165,14 @@ def restore(s, path):
                 value = np.zeros(5)
             elif (name, key) == ("damage", "contacts_now") and key not in r[name]:
                 value = set()
+            elif name=="go2" and key in ("started","request") and key not in r[name]:
+                value = 0 if key=="started" else np.zeros(3)
             elif key not in r[name]:
                 raise ValueError(f"Snapshot missing {name}.{key}")
             else:
                 value = decode(r[name][key], requests)
+            if name=="go2" and key=="drive" and value.shape==(2,):
+                value = np.append(value,0.)
             old = getattr(obj, key)
             if (
                 isinstance(old, np.ndarray)
@@ -182,6 +186,8 @@ def restore(s, path):
     x = decode(r["state"], requests)
     if x.shape != (mj.mj_stateSize(s.model, spec),) or not np.isfinite(x).all():
         raise ValueError("Invalid state vector")
+    if s.dog:
+        s.dog.external = None
     for obj, key, value in updates:
         if obj is not s.data:
             setattr(obj, key, value)

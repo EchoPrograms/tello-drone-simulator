@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# No published ports, host devices, Docker socket or physical network.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+root="$PWD/sim-runs/robot"
+mkdir -p "$root"/{link,home,host}
+test -f "$root/id" || ssh-keygen -q -t ed25519 -N '' -f "$root/id"
+test -f "$root/host/key" || ssh-keygen -q -t ed25519 -N '' -f "$root/host/key"
+echo "go2 $(cat "$root/host/key.pub")" >"$root/known_hosts"
+cat >"$root/config" <<END
+Host go2
+    User unitree
+    HostName go2
+    BatchMode yes
+    IdentitiesOnly yes
+    IdentityFile "$root/id"
+    UserKnownHostsFile "$root/known_hosts"
+    StrictHostKeyChecking yes
+    ProxyCommand /usr/bin/python3 "$PWD/robot/proxy.py" "$root/link/ssh"
+END
+docker image inspect tello-go2-edu:local >/dev/null 2>&1 || robot/build
+if ! docker inspect -f '{{.State.Running}}' tello-go2-edu 2>/dev/null | grep -qx true; then
+  docker run --rm -d --init --network none --name tello-go2-edu \
+    --pids-limit 512 --security-opt no-new-privileges \
+    -e HOST_UID="$(id -u)" -v "$PWD/robot:/lab:ro" -v "$root/link:/bridge" \
+    -v "$root/home:/home/unitree" -v "$root/id.pub:/authorized:ro" \
+    -v "$root/host/key:/hostkey:ro" tello-go2-edu:local bash /lab/boot
+fi
+for i in {1..50}; do
+    if [[ -S "$root/link/dds" ]] && ssh -F "$root/config" go2 'echo "Go2 EDU guest ready"' 2>/dev/null; then
+        echo 'ssh -F sim-runs/robot/config go2'
+        exit 0
+    fi
+    sleep .2
+done
+docker logs --tail 15 tello-go2-edu
+exit 1

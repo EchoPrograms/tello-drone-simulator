@@ -30,6 +30,8 @@ def snapshot(s):
     return SimpleNamespace(
         model=s.model,
         gait=s.dog.mode if s.dog else None,
+        loads=tuple(s.dog.state.foot_force) if s.dog else (),
+        pitch=s.dog.state.imu_state.rpy[1] if s.dog else 0.,
         mat=s.mat,
         t=s.data.time,
         phase=s.phase,
@@ -89,6 +91,7 @@ class Engine(threading.Thread):
         self.messages = deque(maxlen=120)
         self.status = "Ready"
         self.load = 0.0
+        self.guest = None
         self.hook = None
         self.settle_until = 0.0
 
@@ -99,7 +102,7 @@ class Engine(threading.Thread):
     def attach(self, s):
         self.placement_pause = False
         self.sim = s
-        self.settle_until = 0.0
+        self.settle_until = .6 if s.dog else 0.0
         self.stop = False
         self.reset_requested = False
         self.pilot.sim = s
@@ -108,6 +111,8 @@ class Engine(threading.Thread):
 
     def publish(self):
         self.frame = snapshot(self.sim)
+        if self.guest and self.sim.dog:
+            self.guest.telemetry(self.sim)
         if self.hook:
             self.hook(self.frame)
 
@@ -146,13 +151,18 @@ class Engine(threading.Thread):
             elif name == "pause":
                 self.placement_pause = False
                 self.paused = not self.paused
+            elif name == "lowcmd" and self.sim.dog:
+                dog = self.sim.dog
+                if not self.paused and dog.crc.Crc(a[0]) == a[0].crc:
+                    dog.mode = "LowCmd"
+                    dog.external = self.sim.data.time,a[0]
             elif name == "go2" and self.sim.dog:
-                self.sim.dog.mode = a[0]
+                self.sim.dog.select(self.sim.data,*a)
                 self.settle_until = self.sim.data.time + 0.8
                 self.publish()
             elif name == "land":
                 if self.sim.dog:
-                    self.sim.dog.mode = "Stand"
+                    self.sim.dog.select(self.sim.data,"Stand")
                     self.settle_until = self.sim.data.time + 0.8
                 self.pending = None
                 self.paused = False
@@ -240,6 +250,7 @@ class Engine(threading.Thread):
                     sim = getattr(self, "sim", None)
                     if sim and sim.dog and not self.paused and not self.quit and (
                         sim.dog.mode != "Stand" or sim.data.time < self.settle_until
+                        or (self.guest and self.guest.connected)
                     ):
                         from tello_sim import Finished
                         self.stop = False

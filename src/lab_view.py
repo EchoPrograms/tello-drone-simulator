@@ -180,6 +180,8 @@ class Render:
         self.options.geomgroup[3] = 1
         self.mat = "Original"
         self.light_background = False
+        self.go2_rgb = None
+        self.loaded = self.preview = None
         self.video = None
         self.cam = mj.MjvCamera()
         self.cam.lookat[:] = [0, 0, 0.23]
@@ -192,11 +194,19 @@ class Render:
         self.last = np.full(5, -9.0)
 
     def close(self):
+        if self.go2_rgb:
+            self.go2_rgb.close()
         if self.video:
             self.video.close()
         self.renderer.close()
 
     def load(self, f):
+        # Lab snapshots are detached and immutable. The same object remains
+        # current while paused and when rendering faster than the engine.
+        if f is self.loaded:
+            return
+        self.loaded = f
+        self.preview = None
         if f.mat != self.mat:
             self.mat = f.mat
             self.model.geom("pad_surface").matid[0] = self.model.material(f.mat).id
@@ -241,6 +251,25 @@ class Render:
             )
             backdrop.emission = 1
             scene.ngeom += 1
+
+    def preview_frame(self, f, history, flags, index):
+        camera = self.cam
+        key = (
+            tuple(camera.lookat),
+            camera.distance,
+            camera.azimuth,
+            camera.elevation,
+            camera.type,
+            camera.orthographic,
+            self.light_background,
+            frozenset(flags),
+            index,
+        )
+        if self.preview is None or self.preview[0] != key:
+            img, project = self.view(f)
+            overlay(img, f, project, history, flags, index)
+            self.preview = key, img, project
+        return self.preview[1:]
 
     def view(self, f):
         self.options.geomgroup[5] = int(

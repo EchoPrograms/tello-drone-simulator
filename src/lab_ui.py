@@ -30,7 +30,7 @@ from tello_paths import RUNS, ROOT, repository
 import tello_settings as layout
 from tello_launch import preset, MODES
 
-from lab_style import theme, mono, Readings, SPACE
+from lab_style import theme, mono, Readings, SPACE, toolbar, transport_icon
 
 
 class ViewModeDelegate(W.QStyledItemDelegate):
@@ -161,11 +161,13 @@ class Lab(W.QMainWindow):
         self.src = study.revision()
         theme(self.prefs.get("light", False))
         self.status = title("Initializing")
-        self.status.setMinimumWidth(83)
+        self.status.setMinimumWidth(84)
         self.stats = W.QLabel("Preparing simulation")
         self.stats.setFont(mono())
         self.stats.setAlignment(Q.Qt.AlignRight | Q.Qt.AlignVCenter)
         self.stats.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
+        self.stats.setMinimumWidth(155)
+        self.stats.setContentsMargins(10,0,4,0)
         self.speed = combo(["0.25", "0.5", "1", "2", "4"], 1)
         self.speed.currentTextChanged.connect(lambda v: setattr(e, "speed", float(v)))
         self.record = W.QCheckBox("Record flights")
@@ -173,10 +175,10 @@ class Lab(W.QMainWindow):
         self.record.setChecked(e.record)
         self.record.toggled.connect(lambda v: setattr(e, "record", v))
         self.runbtn = button("Run", self.launch)
-        self.runbtn.setObjectName("run")
+        transport_icon(self.runbtn,"play")
         self.stopbtn = button("Land", lambda: e.post("land"))
-        self.stopbtn.setObjectName("land")
-        self.pause = button("Pause", self.toggle)
+        transport_icon(self.stopbtn,"land")
+        self.pause = transport_icon(button("Pause", self.toggle),"pause")
         self.routines = W.QListWidget()
         self.routines.addItems([item["label"] for item in self.scripts["scripts"]])
         self.routines.itemDoubleClicked.connect(self.launch)
@@ -227,22 +229,26 @@ class Lab(W.QMainWindow):
         self.lift.setToolTip(
             "Take off or land the selected drone in manual mode"
         )
-        self.manual_button = button("Manual", self.manual)
+        self.manual_button = button("Fly drone" if self.c.get("go2") else "Manual", self.manual)
         self.manual_button.setCheckable(True)
         self.recall_button = button("Recall", self.recall)
         self.recall_button.setEnabled("view" in self.prefs)
+        self.drive_button = button("Drive Go2", lambda: self.robot.toggle())
+        self.drive_button.setCheckable(True)
         self.center = column(
-            row(
+            toolbar(
                 self.mode3,
                 self.hint(button("Home", self.home), "Home"),
                 button("Bookmark", self.bookmark),
                 self.recall_button,
+                None,
+                *((self.hint(self.drive_button,"Drive Go2"),) if self.c.get("go2") else ()),
                 self.hint(self.manual_button, "Manual"),
                 self.lift,
             ),
             self.viewport,
         )
-        self.center.layout().itemAt(0).widget().layout().addStretch()
+
         self.which = combo([])
         self.which.currentIndexChanged.connect(self.select_aircraft)
         self.inspect = Readings(["Signal", "Reading"], 10)
@@ -362,6 +368,10 @@ class Lab(W.QMainWindow):
         )
         self.export_btn = button("Export replay to MP4", self.export)
         self.tabs.addTab(column(self.playbar, self.export_btn), "Review")
+        self.robot = None
+        if self.c.get("go2"):
+            from go2_panel import Panel
+            self.robot = Panel(self,Image,column,logbox)
         self.split = W.QSplitter(Q.Qt.Vertical)
         self.split.addWidget(up)
         self.split.addWidget(self.tabs)
@@ -402,14 +412,17 @@ class Lab(W.QMainWindow):
         self.enable_fleet()
         self.setCentralWidget(
             column(
-                row(
+                toolbar(
                     self.status,
+                    None,
                     self.hint(self.runbtn, "Run"),
                     self.pause,
                     self.hint(self.stopbtn, "Land"),
-                    self.hint(button("Reset", self.reset), "Reset"),
+                    self.hint(transport_icon(button("Reset", self.reset),"reset"), "Reset"),
+                    None,
                     "Speed",
                     self.speed,
+                    None,
                     self.hint(self.record, "Record flights"),
                     self.stats,
                 ),
@@ -446,14 +459,14 @@ class Lab(W.QMainWindow):
 
     def remember_height(self, *_):
         tab = self.tabs.currentIndex()
-        if tab not in (2, 7):
+        if tab not in (2, 7, 8, 9):
             self.prefs["graph_height" if tab == 1 else "bottom"] = self.split.sizes()[1]
 
     def tab_changed(self, i):
         h = self.split.height()
         bottom = (
             round(0.52 * h)
-            if i == 2
+            if i in (2,8,9)
             else (self.prefs.get("bottom", 174) if i != 7 else 105)
         )
         if i == 1:
@@ -486,6 +499,14 @@ class Lab(W.QMainWindow):
     def refresh_shortcuts(self):
         for widget, action, label in self.shortcut_widgets:
             widget.setText(self.shortcut_label(action, label))
+        for widget, key, names in (
+            (self.pause,"Pause",("Pause","Resume")),
+            (self.lift,"Lift or land",("Take off","Land drone")),
+            (self.linkbtn,"Toggle link",("Disconnect","Reconnect")),
+        ):
+            widget.setMinimumWidth(0)
+            width = max(widget.fontMetrics().horizontalAdvance(self.shortcut_label(key,n)) for n in names)
+            widget.setMinimumWidth(width + (40 if widget is self.pause else 20))
         self.tabs.setTabText(0, self.shortcut_label("Fleet status", "Fleet"))
         self.tabs.setTabText(2, self.shortcut_label("Camera grid", "Vision"))
 
@@ -595,14 +616,21 @@ class Lab(W.QMainWindow):
                 from go2 import MODES
                 self.dog_menu = self.menuBar().addMenu("Go2")
                 self.gaits = {}
+                drive = self.dog_menu.addAction("Drive Go2")
+                drive.setShortcut(self.prefs.get("keys",{}).get("Drive Go2","Ctrl+M"))
+                drive.setAutoRepeat(False)
+                drive.triggered.connect(self.robot.drive.click)
+                self.actions["Drive Go2"] = drive
                 for mode, key in zip(MODES, ["End", "Ctrl+Up", "Ctrl+Down", "Ctrl+Left", "Ctrl+Right"]):
                     act = self.dog_menu.addAction(mode)
                     act.setCheckable(True)
                     text = "Go2 " + mode
                     act.setShortcut(self.prefs.get("keys", {}).get(text, key))
-                    act.triggered.connect(lambda checked, m=mode: e.post("go2", m))
+                    act.triggered.connect(lambda checked, m=mode: self.robot.halt() if m=="Stand" else e.post("go2",m))
                     self.gaits[mode] = self.actions[text] = act
                 self.dog_menu.addSeparator()
+                self.dog_menu.addAction("Controls and sensors", lambda: self.tabs.setCurrentWidget(self.robot.tab))
+                self.dog_menu.addAction("Ubuntu shell", lambda: self.tabs.setCurrentWidget(self.robot.shell))
                 self.dog_menu.addAction("Follow Go2", lambda: self.mode3.setCurrentText("Follow Go2"))
             menu = self.menuBar().addMenu(name)
             for text, key, fn in actions:
@@ -667,6 +695,8 @@ class Lab(W.QMainWindow):
             self.engine.post("pause")
 
     def manual(self):
+        if self.robot and not self.engine.manual:
+            self.robot.mode.setCurrentIndex(0)
         if self.review:
             return
         if self.in_placement:
@@ -928,10 +958,18 @@ class Lab(W.QMainWindow):
         kind = event.type()
         if kind == Q.QEvent.WindowDeactivate and obj is self:
             self.clear_controls()
+            if getattr(self,"robot",None) and self.robot.moving:
+                self.robot.stand()
         elif kind in (Q.QEvent.KeyPress, Q.QEvent.KeyRelease, Q.QEvent.ShortcutOverride):
             if not isinstance(obj, W.QWidget) or obj.window() is not self:
                 return False
             key = event.key()
+            if getattr(self,"robot",None):
+                if obj is self.robot.cmd and kind == Q.QEvent.ShortcutOverride:
+                    event.accept()
+                    return True
+                if self.robot.event(event):
+                    return True
             if (kind == Q.QEvent.KeyRelease and key in self.keys
                     and not event.isAutoRepeat()):
                 # Key-up may arrive on a different widget or with a modifier.
@@ -1109,6 +1147,8 @@ class Lab(W.QMainWindow):
             r.cam.lookat[:] += 0.22 * (f.pos[i] - r.cam.lookat)
             r.cam.distance += 0.16 * (1.25 - r.cam.distance)
         r.load(f)
+        if self.robot:
+            self.robot.draw(r,f,now)
         if self.top:
             img, self.project = self.map(f, flags)
         elif self.mode3.currentText() == "First person":
@@ -1137,8 +1177,7 @@ class Lab(W.QMainWindow):
             )
             self.project = None
         else:
-            img, self.project = r.view(f)
-            view.overlay(img, f, self.project, self.hist, flags, i)
+            img, self.project = r.preview_frame(f,self.hist,flags,i)
         if (
             self.project
             and img.shape[1] == 960
@@ -1165,6 +1204,9 @@ class Lab(W.QMainWindow):
                 action.setEnabled(not self.review and bool(f.gait))
                 action.setChecked(key == f.gait and not self.review)
         paused = not self.rate if self.review else e.paused
+        icon = "play" if paused else "pause"
+        if self.pause.property("transport") != icon:
+            transport_icon(self.pause,icon)
         self.pause.setText(self.shortcut_label("Pause", "Resume" if paused else "Pause"))
         self.status.setText(
             "Replay"
@@ -1177,7 +1219,8 @@ class Lab(W.QMainWindow):
             if f.flying.any()
             else "Running"
             if e.active
-            else "Walking"
+            else "Driving" if f.gait=="Velocity"
+            else f.gait
             if f.gait and f.gait != "Stand"
             else "Ready"
         )
@@ -1231,9 +1274,16 @@ class Lab(W.QMainWindow):
         )
         self.linkbtn.setEnabled(not self.review)
         self.cutbtn.setEnabled(not self.review and bool(f.flying[i]))
-        self.stats.setText(
-            f"{int(f.t // 60):02d}:{f.t % 60:04.1f}     {self.fps:.0f} FPS    {self.rtf:.2f}× real time    {f.stage.capitalize()}"
-        )
+        clock = f"{int(f.t // 60):02d}:{f.t % 60:04.1f}"
+        timing = f"{self.fps:.0f} FPS   {self.rtf:.2f}×"
+        detail = f"{clock}   {timing} real time   {f.stage.capitalize()}"
+        text = f"{clock}   {timing}   {f.stage.capitalize()}"
+        if self.stats.width() < 320:
+            text = f"{clock}   {timing}"
+        if self.stats.width() < 228:
+            text = f"{clock}   {self.fps:.0f} FPS"
+        self.stats.setText(text)
+        self.stats.setToolTip(detail)
         dog = ""
         if f.gait:
             dog = f"Go2 {'replay' if self.review else f.gait}    x {f.q[35]:.2f} m    y {f.q[36]:.2f} m    /    "
@@ -1244,6 +1294,8 @@ class Lab(W.QMainWindow):
                 else "WASD move    Left/Right or Q/E turn    Up/Down altitude"
                 + "    " + self.shortcut_label("Next drone", "Switch aircraft")
                 if e.manual
+                else self.robot.pad.text() + "    End stop"
+                if self.robot and self.robot.mode.currentIndex() and not self.review
                 else f.phase
                 if e.active or self.review
                 else e.status
@@ -1653,6 +1705,8 @@ class Lab(W.QMainWindow):
         W.QApplication.instance().removeEventFilter(self)
         self.clear_controls()
         self.timer.stop()
+        if self.robot:
+            self.robot.close()
         self.watcher.stop()
         self.engine.post("quit")
         self.engine.join(3)

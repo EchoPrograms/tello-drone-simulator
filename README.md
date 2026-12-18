@@ -1,31 +1,39 @@
 # Tello Lab + Unitree Go2 EDU
 
-This local Linux fork runs one free-standing Go2 and five Tellos in a shared MuJoCo scene. From this directory run
+[Operator and simulation guide (PDF)](docs/go2-guide.pdf) · [Performance measurements](docs/performance.md)
+
+This local Linux fork runs one free-base Go2 and five Tellos in the same MuJoCo scene. Start from this directory with one Lab window open at a time.
 
 ```sh
-./go2-lab
+./go2-lab --guest
 ```
 
-Use **Go2 → Forward** to walk, then **Follow Go2** to orbit the robot. Press **End** to stand. Select a drone routine and press **Run** to fly in the same room. The dog can move independently before and during a flight. The original formation scripts still use their mission mat coordinates.
+Use **Drive Go2 (Ctrl+M)** above the viewport. Hold **W/S** to walk, **A/D** to strafe and **Q/E** to turn. Release to stand. **End** exits driving. In the **Go2** tab choose the keyboard or gamepad, inspect the front camera and LiDAR, or select a program and press **Run demo**. Use **Fly drone (M)** to switch targets. **Space** pauses the shared clock.
 
-| Control | Action |
-| --- | --- |
-| Ctrl + Up / Down | Walk forward / reverse |
-| Ctrl + Left / Right | Turn left / right |
-| End | Stand and settle |
-| Space | Pause or resume the shared simulation |
-| Home | Return to the overview |
-| R | Reset the dog and aircraft |
+![Go2 controls and sensor views in Lab](docs/go2-lab.png)
 
-Movement commands persist until changed. Watch the top-down view to stay clear of the walls. The status bar shows ground-truth coordinates for inspection. The dog can collide with aircraft and obstruct their cameras. Downward video approximates the trunk and head with projected shapes. The front camera uses the 3D model.
+## Develop with SDK2
 
-## Local SDK2 setup
+Choose **Go2 SSH → Log in** or connect from another terminal in this directory.
 
-The launcher uses Bubblewrap to isolate the simulation from hardware networks. The SDK2 Python `LowState_` and `LowCmd_` messages, including CRCs, pass in process at each physics step. MuJoCo supplies joint, foot-load and IMU measurements. The controller drives the 12 leg motors with torque and PD commands. This is an approximate diagonal trot. Unitree's proprietary Sport firmware and hardware DDS transport are outside the simulation.
+```sh
+ssh -F sim-runs/robot/config go2
+python /lab/examples/check.py
+```
 
-The launcher reads the sibling `unitree_mujoco` Go2 model, `unitree_sdk2_python`, `dds` and the workspace `.venv` with Cyclone DDS. It uses this fork's Linux Python 3.10 runtime under `build/linux/runtime`. To rebuild that runtime, run `tools/build.sh linux` with the dependencies in BUILD.md. Launch with `./go2-lab` to use the SDK2 integration. The upstream release packages below only cover the aircraft.
+The second command runs inside the Ubuntu 22.04 container. Try the simulation examples in /lab/examples after checking the sensors. Use DDS domain 0 on loopback. The guest has no external network and keeps its home under sim-runs/robot/home. Exit SSH and run `docker stop tello-go2-edu` on the host to stop it. Use `./robot/build` to rebuild the image. Run `./go2-lab` to launch without starting Docker. An already running guest connects automatically.
 
-For a recorded test run, use `./go2-lab arrow --headless --control centralized --record`. Open the resulting flight directory from the Review tab. To start in another gait, add `--go2 "Turn left"`. In a Python experiment, assign a callable to `sim.dog.controller` that accepts an SDK2 LowState and returns a LowCmd with a valid SDK2 CRC. The built-in controller resumes when you set it to `None`. Custom controller code and private state are outside snapshots.
+The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Dock 1 uses simulated external tracking to land directly on the trunk. Contact can fail. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on ground truth, service coverage and timing.
+
+## Local dependencies and checks
+
+The fork uses the Linux Python 3.10 runtime under build/linux/runtime, Bubblewrap, sibling unitree_mujoco, unitree_sdk2_python and dds directories, and the workspace .venv with Cyclone DDS. Select the drone-swarm-research checkout when prompted. For the optional guest install Docker, Git and OpenSSH. Initial image construction needs internet access. The upstream packages below cover the aircraft only.
+
+```sh
+./tools/go2-python -m unittest discover -s tests
+./tools/go2-python tools/go2_bench.py --profile --render
+./tools/guide  # rebuild the PDF with Chromium
+```
 
 ## Upstream Tello simulator
 

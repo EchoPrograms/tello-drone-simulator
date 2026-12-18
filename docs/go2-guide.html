@@ -1,0 +1,130 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Tello Lab + Go2 EDU | Operator and simulation guide</title>
+<style>
+@page {size:A4;margin:0}
+*{box-sizing:border-box}body{margin:0;font:10.7pt/1.43 "DejaVu Sans",sans-serif;color:#19252c}
+section{width:210mm;height:296mm;padding:15mm 17mm 17mm;position:relative;break-after:page}
+section:last-child{break-after:auto}header,footer{display:flex;justify-content:space-between;color:#40515b;font-size:9pt}
+header{border-bottom:1pt solid #667b88;padding-bottom:7pt;margin-bottom:16pt}
+footer{position:absolute;bottom:12mm;left:17mm;right:17mm;border-top:.6pt solid #a2afb6;padding-top:6pt}
+h1{font-size:21pt;line-height:1.17;margin:0 0 10pt;letter-spacing:-.5pt}h2{font-size:13pt;margin:15pt 0 4pt}
+p{margin:5pt 0 8pt}a{color:#154f71}code,pre{font:9.5pt/1.5 "DejaVu Sans Mono",monospace}
+pre{padding:8pt 10pt;background:#eef2f4;white-space:pre-wrap}table{width:100%;border-collapse:collapse;font-size:10pt}
+th,td{padding:5pt 5pt 5pt 0;border-bottom:.6pt solid #c5cfd4;vertical-align:top;text-align:left}
+th{font-size:9pt;color:#40515b}td:first-child{width:27%;font-weight:bold}
+img{width:100%;display:block}small{display:block;font-size:9pt;color:#42555e;margin:5pt 0}
+</style>
+<section><h1>Tello Lab + Go2 EDU</h1>
+<p>Operate a simulated Unitree Go2 alongside five Tello aircraft. This guide covers the local Linux fork, its Ubuntu guest and the limits of transferring experiments to hardware.</p>
+<img src="go2-lab.png"><small>Drive Go2 opens the live instrument panel. The front camera is on the left. The right pane shows height-colored LiDAR returns with one-metre rings.</small>
+<h2>Start in the workspace</h2>
+<pre>cd /home/echo/dev/drones/unitree-development/tello-go2
+./go2-lab --guest</pre>
+<p>Use <code>./go2-lab</code> for local controls alone. A running guest connects automatically. Use one Lab window per guest. Choose the drone research checkout if prompted.</p>
+<table><tr><th>Guide</th><th>Where to start</th></tr>
+<tr><td>Operation</td><td>2 · Controls, motion programs and diagnostics</td></tr>
+<tr><td>Development</td><td>3 · Ubuntu, SSH and SDK2 &nbsp; 4 · Message contracts</td></tr>
+<tr><td>Physics</td><td>5 · Locomotion &nbsp; 6 · Flight and landing &nbsp; 7 · Sensors</td></tr>
+<tr><td>Validation</td><td>8 · Transfer checks, troubleshooting and sources</td></tr></table></section>
+<section><h1>Operate the shared scene</h1>
+<p>The dog and aircraft share a simulation clock. Start on level ground with room to move. Use the status line to confirm the active target and motion before pressing a key.</p>
+<table><tr><th>Control</th><th>Behavior with default bindings</th></tr>
+<tr><td>Drive Go2<br>Ctrl+M</td><td>Open Go2, follow the dog and select Keyboard. W/S drive forward and back, A/D strafe, Q/E turn. Release to stand. Press End to exit manual drive and request Stand.</td></tr>
+<tr><td>Go2 → Input</td><td>Gamepad uses the left stick for travel and right horizontal axis for turning. Adjust sensitivity and dead zone under Lab settings. A mapped GLFW controller is required.</td></tr>
+<tr><td>Fly drone · M</td><td>Select the aircraft, then use T to take off or land. WASD translates, Left/Right or Q/E turn, Up/Down change height. C cycles aircraft. Drone manual input takes priority.</td></tr>
+<tr><td>Space · R · Home</td><td>Pause active motion, reset the scene, or restore the overview. Reset does not reset the camera. Pause affects simulation time. Guest programs use wall time.</td></tr>
+<tr><td>Run · Return</td><td>Launch the selected drone routine. The dog may move independently. Land (L) ends the flight and requests Stand.</td></tr></table>
+<h2>Run a dog demonstration</h2>
+<p>In the Go2 tab choose a Demo, then Run demo. Walk goes out and back. Patrol alternates straight segments and turns. Slalom changes yaw during forward travel. These timed paths have no obstacle planner. Crouch and Sit change joint targets.</p>
+<p>Jump and Handstand use time-dependent joint commands. Reset and allow the feet to settle before testing them. A failed landing or fall is a valid simulation outcome. Stand is a posture command and cannot reliably right an overturned robot.</p>
+<h2>Inspect a flight</h2>
+<p>Enable Record flights before starting a routine. Use Review for playback and Telemetry for comparison. Vision shows the aircraft cameras. Events and Network help distinguish contact, watchdog and link failures. Go2 sensors show the live scene only. A flight recording does not preserve the Ubuntu processes.</p>
+</section>
+<section><h1>Develop inside the Ubuntu guest</h1>
+<p>The guest is an Ubuntu 22.04 x86-64 Docker container with Python 3.10, OpenCV, Cyclone DDS, Unitree SDK2 Python and C++ tools. It shares the host kernel. It cannot reproduce a particular onboard CPU, GPU, firmware image or device drivers.</p>
+<h2>Connect and test a sensor first</h2>
+<pre>./robot/start
+ssh -F sim-runs/robot/config go2
+python /lab/examples/check.py
+timeout 6 go2_video_client</pre>
+<p>Run the first two commands in the fork on the host. Run the last two inside Ubuntu while Lab is live. Check prints the state tick, CRC result, position, point count and image dimensions. The C++ example saves JPEGs until timeout.</p>
+<p>For command-line work within Lab, choose Go2 SSH → Log in. Enter <code>pwd</code>, then <code>python /lab/examples/check.py</code>. Send or Return uses a persistent Bash session. Use terminal SSH for interactive prompts and terminal applications.</p>
+<h2>Transfer a research project</h2>
+<pre>scp -F sim-runs/robot/config -r ./my_project go2:
+ssh -F sim-runs/robot/config go2
+cd ~/my_project
+python experiment.py lo</pre>
+<p>Replace the example path and entry point. The last argument applies to programs accepting an interface. DDS uses domain 0 on <code>lo</code>. The guest has no external network. Copy dependencies from the host or install them in the Dockerfile and rebuild. Do not assume hardware-specific libraries will load on x86-64.</p>
+<h2>Storage and shutdown</h2>
+<p>The guest home persists in <code>sim-runs/robot/home</code>. Keep the private keys in <code>sim-runs/robot</code> local. SSH uses a private Unix socket and pinned host key. No TCP port is published. The UI uses the same SSH configuration.</p>
+<p>After saving work, stop the guest with <code>docker stop tello-go2-edu</code>. Run <code>./robot/build</code> after SDK or Dockerfile changes and start a new guest. Files outside the mounted home can disappear when the container stops.</p>
+</section>
+<section><h1>SDK2 message contracts</h1>
+<p>The guest runs Unitree client and server bindings. A local bridge carries measurements and commands across the container boundary. The simulation thread owns physics. Network delivery and rendering have separate timing.</p>
+<table><tr><th>Interface</th><th>Implementation and limits</th></tr>
+<tr><td>rt/lowstate</td><td>LowState_ with joint angle, speed, estimated torque, IMU, foot loads, tick and CRC. Some fields, including battery telemetry, remain defaults. Verify field coverage before using a value.</td></tr>
+<tr><td>rt/lowcmd</td><td>LowCmd_ with CRC. Release motion mode first through MotionSwitcherClient. Mode 1 motors use torque and PD targets. Refresh commands continuously. After 100 ms of simulation time without a new command, Lab requests Stand.</td></tr>
+<tr><td>rt/sportmodestate</td><td>SportModeState_ includes simulated world position and velocity, pitch and other IMU data. These position fields are ground truth. The guest suppresses publication while motion mode is released.</td></tr>
+<tr><td>rt/wirelesscontroller</td><td>Analog axes from Lab drive inputs. Button bits and physical radio timing are absent.</td></tr>
+<tr><td>rt/utlidar/cloud</td><td>PointCloud2_ with little-endian float32 XYZ in metres, relative to the head sensor with axes parallel to the body. No intensity, ring index or per-point time.</td></tr>
+<tr><td>rt/utlidar/switch</td><td>String_ ON or OFF changes the live scanner. VideoClient.GetImageSample returns a compressed JPEG through the videohub service.</td></tr></table>
+<h2>Sport client coverage</h2>
+<p>Move takes forward and lateral speed in m/s and yaw in rad/s. Refresh within 350 ms of simulated time. StopMove, BalanceStand, StandUp, RecoveryStand and RiseSit map to Stand. StandDown maps to Crouch. Sit, Damp, FrontJump and HandStand have local controllers. Unsupported RPCs can fail.</p>
+<p>Use <code>python /lab/examples/walk.py</code> in the isolated simulation guest. A request acknowledgement only indicates delivery. Confirm movement with measured state. DDS telemetry passes through the Lab sync loop, nominally 50 Hz. The 500 Hz physics loop runs locally.</p>
+</section>
+<section><h1>How the Go2 moves</h1>
+<img src="go2-motion.png"><small>Dynamic handstand in the shared scene. Use the foot-load readout and time series to distinguish balance from a moment in flight. An image alone cannot establish support.</small>
+<h2>Motor and contact loop</h2>
+<p>Unitree’s Go2 MJCF supplies the free base, link inertias, joint limits and actuator limits. Each physics step samples the sensors. The gait or an external controller produces 12 motor commands in FR, FL, RR, RL order. Each leg has hip, thigh and calf axes.</p>
+<pre>torque = feedforward + kp × (q_target − q) + kd × (dq_target − dq)</pre>
+<p>MuJoCo limits the drive torque and integrates contact and gravity. The diagonal trot uses a 60% stance fraction, swing clearance and stride targets. Speed depends on slip, load, surface and update rate. This is a local gait implementation. Unitree’s proprietary Sport controller is absent.</p>
+<h2>Handstand and jump</h2>
+<p>The handstand uses optimized joint references, IMU pitch and pitch rate, and front thigh feedback. The recovery is a timed sequence. The jump crouches, extends the legs and flexes for landing. There is no supporting force, base pose animation, suspension or gravity adjustment. These are brief simulation maneuvers, without hardware validation.</p>
+</section>
+<section><h1>Aircraft, contact and docking</h1>
+<h2>From a command to a flight</h2>
+<p>Routines use the selected drone research checkout. A simulated link queues commands, applies timing and loss, and passes them to the flight state machine. Position error becomes a velocity request. The attitude controller mixes thrust and moments across four rotors. MuJoCo integrates the bodies in the dog’s scene.</p>
+<table><tr><th>Layer</th><th>What the model captures</th><th>What it misses</th></tr>
+<tr><td>Drive</td><td>Rotor lag, spin-up, efficiency, wear and asymmetric thrust.</td><td>Measured ESC curves and every aircraft’s actual propeller condition.</td></tr>
+<tr><td>Air and power</td><td>Drag, wake, airflow profiles, charge and power estimates.</td><td>Resolved airflow and a calibrated electrochemical model.</td></tr>
+<tr><td>Navigation</td><td>Downward imagery, pad matches, flow, drift, inertial and range estimates.</td><td>Vendor estimator internals. Perfect positioning explicitly bypasses estimation error.</td></tr>
+<tr><td>Impact</td><td>Contacts against the moving body, head and limbs. Rotor impulse and rubbing can damage a motor.</td><td>Exact concavities, flexible shells and measured blade failure thresholds.</td></tr></table>
+<h2>Land on the bare back</h2>
+<p>Reset, allow the dog to settle, then choose Go2 → Dock 1 (mocap) → Run demo with all aircraft grounded. Drone 1 approaches from above. An external tracking model samples the dog and drone at 50 Hz, adds noise and a frame of latency, and estimates velocity from successive positions.</p>
+<p>The controller rotates the approach error into the aircraft’s odometry frame and sends position targets. It requests landing near the back and checks for solver contact after motor shutdown. No platform, latch or weld holds the aircraft. Motion can dislodge it.</p>
+<p><b>Transfer boundary.</b> This task needs external tracking and simulator-specific setpoint access. It does not demonstrate autonomous docking using only the stock downward camera. Aircraft contact uses convex hulls of the moving visual meshes. The dog uses its original primitives for ground contact.</p>
+</section>
+<section><h1>Interpret the sensor views</h1>
+<h2>Forward camera</h2>
+<p>MuJoCo renders a body-mounted RGB camera at 1280 × 720. The provisional camera centre is 346 mm forward and 18 mm above the body origin. Vertical field of view is 74°. A brightness gain adjusts the image before JPEG encoding. The mount, lens and exposure model are assumptions pending calibration.</p>
+<p>Use the RGB checkbox and FPS limit on the Go2 tab. Requested rate is a ceiling. GPU load, host clock, paused time and the UI schedule affect delivery. The camera service supplies individual JPEGs. It does not implement a hardware H.264 network stream.</p>
+<h2>LiDAR</h2>
+<p>The default profile targets the L2 envelope. Unitree specifies 360° × 96° coverage, minimum distance 0.05 m, up to 30 m at 90% reflectivity and 64,000 effective points/s. Confirm which sensor is installed on the specific EDU unit before comparing data.</p>
+<table><tr><th>Control</th><th>Interpretation</th></tr>
+<tr><td>Rays</td><td>1,600, 3,200 or 6,400 attempted directions per scan. At 10 scans per second the highest setting attempts 64,000 rays/s. Fewer returns are normal.</td></tr>
+<tr><td>Radius</td><td>Changes display scale. One-metre rings and the forward arrow orient the plan view. Color encodes relative height. The published cloud retains its range.</td></tr>
+<tr><td>Scan geometry</td><td>Forward/down inclined head. Time-varying sample directions intersect the scene. Valid distances receive 1 cm standard deviation Gaussian noise.</td></tr></table>
+<p>All rays in a scan use one pose. The approximation omits exact rotating optics, material-dependent return strength, timing skew and environmental interference. Scan registration tests should account for these simplifications.</p>
+<h2>Drone vision</h2>
+<p>The drone downward camera builds an image of the mat with illumination, blur and noise. The dog occludes the mat through projected shapes. Inspect Vision and the estimated-position overlay to understand drift. Changing the surface can remove useful features. A large error alone does not imply a link timeout.</p>
+</section>
+<section><h1>Validate a transfer experiment</h1>
+<p>Start with an unchanged client where supported. Log the exact SDK versions, scene, timestep, command rate, network profile, sensor settings and random seed. Change one assumption per comparison.</p>
+<table><tr><th>Check</th><th>Evidence to collect</th></tr>
+<tr><td>Transport</td><td>Confirm the guest is connected. Verify increasing ticks, valid CRCs, joint order, expected frame IDs and image size. Check the active motion mode before sending a command.</td></tr>
+<tr><td>Timing</td><td>Compare wall time to simulation time. Record update intervals and latency. A 1× speed setting alone cannot guarantee a real-time run.</td></tr>
+<tr><td>Motion</td><td>Compare actual displacement, pitch, foot loads, stopping distance and recovery with held-out physical logs. Include failures and surface changes.</td></tr>
+<tr><td>Perception</td><td>Measure camera intrinsics, mount transforms, cloud orientation and noise. Verify that an algorithm does not consume privileged position fields.</td></tr>
+<tr><td>Reproducibility</td><td>Repeat trials across seeds and battery profiles. Save the source revision and preserve raw logs. Simulation success cannot certify a hardware maneuver.</td></tr></table>
+<h2>When a test fails</h2>
+<p><b>No input.</b> Close modal dialogs, leave Review, resume time and confirm the selected device. A focused text field consumes typing. <b>No SDK traffic.</b> Check <code>docker logs tello-go2-edu</code>, interface lo, domain 0 and the Lab guest indicator. Only one Lab instance can own the guest.</p>
+<p><b>Slow display.</b> Compare the real-time factor with FPS. Try Fast graphics and close unneeded views. Record any deliberate sensor-rate reductions separately. A higher display rate cannot restore missed sensor samples.</p>
+<h2>Reference implementations</h2>
+<p><a href="https://github.com/unitreerobotics/unitree_mujoco">Unitree MuJoCo</a> · 1eb6642 &nbsp; / &nbsp; <a href="https://github.com/unitreerobotics/unitree_sdk2_python">SDK2 Python</a> · 814556d<br>
+<a href="https://github.com/unitreerobotics/unitree_sdk2">Unitree SDK2 C++</a> · b7fec60 &nbsp; / &nbsp; <a href="https://www.unitree.com/L2/">L2 specifications</a> &nbsp; / &nbsp; <a href="https://pietronoah.github.io/cast/">CAST handstand research</a></p>
+<small>The local controller is independently optimized. CAST provides a research comparison. No CAST policy or proprietary firmware is bundled.</small></section>
+<script>
+document.querySelectorAll("section").forEach((p,i)=>{
+p.insertAdjacentHTML("afterbegin",'<header><b>Tello Lab &nbsp; / &nbsp; Go2 EDU</b><span>Operator and simulation guide</span></header>')
+p.insertAdjacentHTML("beforeend",'<footer><span>Linux workstation &nbsp; / &nbsp; December 2026</span><b>'+(i+1)+' &nbsp; / &nbsp; 8</b></footer>')
+})
+</script></html>

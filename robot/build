@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+ctx=$(mktemp -d)
+trap 'rm -rf "$ctx"' EXIT
+cp -L /etc/ssl/certs/ca-certificates.crt "$ctx"
+cp -r ../../unitree_sdk2_python "$ctx"
+rm -rf "$ctx/unitree_sdk2_python/.git"
+revision=b7fec6020eb93d4c059a6edf19905e12a75a8d3d
+if [[ ! -d ../logs/unitree_sdk2/.git ]]; then
+  mkdir -p ../logs
+  git clone https://github.com/unitreerobotics/unitree_sdk2.git ../logs/unitree_sdk2
+fi
+mkdir "$ctx/unitree_sdk2"
+git -C ../logs/unitree_sdk2 archive "$revision" | tar -x -C "$ctx/unitree_sdk2"
+docker build -t tello-go2-edu:local -f Dockerfile "$ctx"

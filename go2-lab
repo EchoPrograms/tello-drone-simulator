@@ -3,6 +3,10 @@
 set -euo pipefail
 export TELLO_LAUNCH_CWD=$PWD
 cd "$(dirname "$0")"
+if [[ "${1:-}" == --guest ]]; then
+    ./robot/start
+    shift
+fi
 base=$PWD
 ws=$(dirname "$base")
 export CYCLONEDDS_HOME="$ws/dds"

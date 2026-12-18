@@ -23,6 +23,19 @@ class RotorDamage:
         self.force = np.zeros(6)
         self.dt = model.opt.timestep
         self.contacts_now = set()
+        self._prepare_pairs(model)
+
+    def _prepare_pairs(self,model):
+        # Precompute the exact narrow-phase bookkeeping filter. All MuJoCo
+        # contacts still reach the solver. Only damage/event handling is sparse.
+        bodies = model.geom_bodyid
+        air = (bodies > 0) & (bodies <= 5)
+        cross = (bodies[:,None] != bodies) & ((air[:,None] & (bodies>0)) |
+                                             ((bodies[:,None]>0) & air))
+        sensitive = self.rotor >= 0
+        if hasattr(self,"rails"):
+            sensitive |= self.rails >= 0
+        self.relevant = cross | sensitive[:,None] | sensitive
 
     def enable_guards(self,model):
         self.rails=np.full(model.ngeom,-1)
@@ -31,13 +44,21 @@ class RotorDamage:
             for r in range(4):
                 for k in range(5):self.rails[model.geom(f"rail{i+1}_{r}_{k}").id]=4*i+r
 
+        self._prepare_pairs(model)
+
     def contacts(self, model, data):
         # Read solver impulses every physics step. Sum the manifold, not just its first point.
         self.impulse *= 0.88 ** (self.dt / .002)
         self.rubbing *= 0.95 ** (self.dt / .002)
         touched = set()
         self.contacts_now = set()
-        for k, c in enumerate(data.contact):
+        contacts = data.contact
+        if not len(contacts):
+            return
+        ids = getattr(contacts,"geom",None)
+        indices = range(len(contacts)) if ids is None else np.flatnonzero(self.relevant[ids[:,0],ids[:,1]])
+        for k in indices:
+            c = contacts[k]
             a, b = c.geom
             if c.efc_address >= 0:
                 u, v = int(model.geom_bodyid[a]), int(model.geom_bodyid[b])

@@ -1,6 +1,9 @@
 """Local SDK2 motor bridge for the Unitree MuJoCo Go2 model."""
 
 import math
+import ctypes
+import sys
+import go2_motion as motion
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -44,6 +47,28 @@ def assemble(xml, files):
     for geom in dog.findall(".//geom[@mesh]"):
         geom.set("mesh", "go2_" + geom.get("mesh"))
     dog.find("worldbody/body").set("pos", "-1.0 1.50 .293")
+    base = dog.find("worldbody/body")
+    ET.SubElement(
+        base,
+        "camera",
+        name="go2_rgb",
+        pos=".346 0 .018",
+        xyaxes="0 -1 0 0 0 1",
+        fovy="74",
+        resolution="1280 720",
+    )
+    # Keep Unitree's primitives for gait/terrain contacts. Aircraft collide
+    # with each moving mesh's convex hull, including the feet and head.
+    # Bits: 1 room, 2 robot shell, 4 aircraft, 8 robot primitives.
+    for geom in base.iter("geom"):
+        if geom.get("class") == "visual":
+            geom.attrib.update(contype="2", conaffinity="0")
+        else:
+            geom.attrib.update(contype="8", conaffinity="9")
+    for aircraft in world.findall("worldbody/body"):
+        for geom in aircraft.iter("geom"):
+            if geom.get("contype", "1") != "0":
+                geom.attrib.update(contype="4", conaffinity="7")
     for tag in ("asset", "worldbody", "actuator"):
         world.find(tag).extend(dog.find(tag))
     sensors = dog.find("sensor")
@@ -64,15 +89,46 @@ def assemble(xml, files):
     )
 
 
+class PackedCRC(CRC):
+    """Keep vendor packing and native CRC. Avoid building lists of words.
+
+    Unitree 814556d passes each packed message through __Trans, then
+    _crc_ctypes. This local adapter never modifies the SDK singleton.
+    """
+
+    def __new__(cls):
+        return object.__new__(cls)
+
+    def _CRC__Trans(self, packed):
+        if sys.byteorder != "little" or self.platform != "Linux":
+            return super()._CRC__Trans(packed)
+        # The last word is the CRC field itself.
+        return (ctypes.c_uint32 * (len(packed)//4-1)).from_buffer_copy(packed)
+
+    def _crc_ctypes(self, words):
+        if not isinstance(words,ctypes.Array):
+            return super()._crc_ctypes(words)
+        return self.crc_lib.crc32_core(words,len(words))
+
+
 class Go2:
     """Synchronous SDK2 LowState -> gait -> LowCmd -> joint torque loop."""
 
     def __init__(self, model, data, mode):
         self.mode = mode
-        self.drive = np.zeros(2)
+        self.drive = np.zeros(3)
+        self.request = np.zeros(3)
+        self.started = 0
+        self.back = set(
+            np.flatnonzero(
+                (model.geom_bodyid == model.body("base_link").id)
+                & (model.geom_contype == 2)
+            )
+        )
+        self.external = None
         self.dt = model.opt.timestep
         self.command, self.state = LowCmd(), LowState()
-        self.crc = CRC()
+        self.crc = PackedCRC()
         # Experiments may supply a synchronous LowState_ -> LowCmd_ callable.
         self.controller = None
         for msg in (self.command, self.state):
@@ -119,11 +175,30 @@ class Go2:
         s.crc = self.crc.Crc(s)
         return s
 
+    def select(self, data, mode, xyz=None):
+        if mode not in (*MODES, *motion.PROGRAMS, "Velocity", "Crouch", "Sit", "Damp"):
+            raise ValueError(mode)
+        self.mode = mode
+        self.started = self.state.tick
+        self.external = None
+        if mode == "Velocity":
+            self.request[:] = np.clip(
+                np.asarray(xyz)[[0, 2, 1]] / [0.55, 1.25, 0.35], -1, 1
+            )
+
     def gait(self, state):
         # Diagonal trot, 60% stance. Only the motor drives move the free base.
-        self.drive += np.clip(MODES[self.mode] - self.drive, -3 * self.dt, 3 * self.dt)
-        speed, yaw = self.drive
-        lift = min(1, abs(speed) + abs(yaw))
+        goal = motion.velocity(self, state.tick)
+        if goal is None:
+            goal = (*MODES.get(self.mode, (0, 0)), 0)
+        self.drive += np.clip(goal - self.drive, -3 * self.dt, 3 * self.dt)
+        speed, yaw, lateral = self.drive
+        lift = min(1, 3 * (abs(speed) + abs(yaw) + abs(lateral)))
+        hand = (
+            motion.handstand(state, (state.tick - self.started) / 1000)
+            if self.mode == "Handstand"
+            else None
+        )
         for leg in range(4):
             side = 1 if leg % 2 else -1
             front = 1 if leg < 2 else -1
@@ -134,17 +209,29 @@ class Go2:
                 if not swing
                 else -0.5 + swing * swing * (3 - 2 * swing)
             )
-            dx = (0.115 * speed - side * 0.055 * yaw) * step
+            dx = (
+                0.136 * speed
+                + 0.041 * lift
+                + 0.012 * min(1, max(0, 5 * speed))
+                - side * 0.072 * yaw
+            ) * step
             dz = 0.27 - 0.038 * lift * math.sin(math.pi * swing)
             knee = -2 * math.acos(math.hypot(dx, dz) / 0.426)
             targets = (
-                front * 0.055 * yaw * step / dz,
+                (front * 0.072 * yaw + 0.14 * lateral) * step / dz,
                 -0.5 * knee - math.atan2(dx, dz),
                 knee,
             )
+            targets = motion.pose(
+                self.mode, (state.tick - self.started) / 1000, front, targets
+            )
+            if hand is not None:
+                targets = (0, *hand[:2]) if front > 0 else (0, *hand[2:])
             for axis, q in enumerate(targets):
                 m = self.command.motor_cmd[leg * 3 + axis]
                 m.mode, m.q, m.kp, m.kd = 1, float(q), 95.0, 3.0
+                if self.mode == "Damp":
+                    m.kp = 0.0
         self.command.crc = self.crc.Crc(self.command)
         return self.command
 
@@ -161,5 +248,11 @@ class Go2:
 
     def step(self, data):
         state = self.observe(data)
+        if self.external is not None:
+            if data.time - self.external[0] < 0.1:
+                self.apply(data, self.external[1])
+                return
+            self.external = None
+            self.mode = "Stand"
         cmd = self.gait(state) if self.controller is None else self.controller(state)
         self.apply(data, cmd)

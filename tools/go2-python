@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/.."
+ws=$(dirname "$PWD")
+export CYCLONEDDS_HOME="$ws/dds" LD_LIBRARY_PATH="$ws/dds/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export TELLO_REPO="${TELLO_REPO:-$ws/../drone-swarm-research}"
+export PYTHONPATH="$PWD/src:$PWD/tests:$PWD/build/linux/runtime/lib/python3.10/site-packages:$ws/unitree_sdk2_python:$ws/.venv/lib/python3.10/site-packages"
+export QT_QPA_PLATFORM=offscreen
+mkdir -p sim-runs/.cache
+exec bwrap --unshare-net --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
+  --bind "$PWD/sim-runs" "$PWD/sim-runs" --setenv TMPDIR "$PWD/sim-runs" \
+  --setenv XDG_CACHE_HOME "$PWD/sim-runs/.cache" --setenv GSETTINGS_BACKEND memory \
+  build/linux/runtime/bin/python3.10 -sBu "$@"
