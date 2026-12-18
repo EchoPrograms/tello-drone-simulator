@@ -85,7 +85,12 @@ The main demo opens with **Arrow**, then runs **Diamond** and **Square**. Choose
 ### Flying and editing
 
 M enters or leaves manual mode. T toggles takeoff and landing on the selected
-aircraft. Use WASD to translate, Q/E for yaw and Up/Down for height. A GLFW
+aircraft. Use WASD to translate, Q/E for yaw and Up/Down for height.
+Press C or select a Fleet row to switch aircraft. Release and press movement
+keys again after switching or returning to the window. In manual flight,
+keyboard movement takes priority over list and selector navigation. Open
+menus and numeric editors retain their usual keys. Press P again to leave
+placement and resume if placement paused the simulation. A GLFW
 gamepad on slot one with a standard Xbox or PlayStation mapping uses the
 right stick for translation and the left for height and yaw. Set sensitivity
 and dead zone in Settings. P opens placement and pauses active physics.

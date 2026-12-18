@@ -119,7 +119,12 @@ class Pilot:
         if self.edit:
             self.mode(False)
         self.window.paused = False
-        if sim.net.active[index] or sim.net.queues[index]:
+        active = sim.net.active[index]
+        if active and active.name == "takeoff" and sim.flying[index]:
+            # Stick movement can prevent the takeoff target from settling.
+            # A pilot must still be able to request landing immediately.
+            sim.net.cancel(index)
+        elif active or sim.net.queues[index]:
             return
         sim.net.submit(index,"land" if sim.flying[index] else "takeoff")
 
