@@ -33,6 +33,14 @@ from tello_launch import preset, MODES
 from lab_style import theme, mono, Readings, SPACE
 
 
+class ViewModeDelegate(W.QStyledItemDelegate):
+    """Decorate the popup without changing the mode names used by the renderer."""
+
+    def displayText(self, value, locale):
+        action = {"Follow": "Follow aircraft", "Placement": "Placement"}.get(value)
+        return self.parent().shortcut_label(action, value) if action else value
+
+
 def title(text):
     w = W.QLabel(text)
     w.setObjectName("heading")
@@ -140,6 +148,7 @@ class Lab(W.QMainWindow):
         self.regression = []
         self.tip = 0
         self.actions = {}
+        self.shortcut_widgets = []
         self.flags = {}
         self.fronts = [None] * 5
         self.ui_path = RUNS / "workspace.json"
@@ -184,15 +193,18 @@ class Lab(W.QMainWindow):
         self.left = column(
             title("Routines"),
             self.routines,
-            row(button("+ Script", self.add_script), button("Remove", self.remove)),
+            row(
+                self.hint(button("+ Script", self.add_script), "Add script"),
+                button("Remove", self.remove),
+            ),
             self.mode,
             row("Fleet", self.size, "Cycles", self.cycles),
             title("Environment"),
-            row("Mat", self.mat),
+            row(self.hint(W.QLabel("Mat"), "Change mat"), self.mat),
             row("Airflow", self.wind),
-            row("Radio", self.net),
-            button("Room editor", lambda: self.apply(editor(self.c))),
-            button("Lab settings", lambda: self.apply(settings(self.c))),
+            row(self.hint(W.QLabel("Radio"), "Radio profile"), self.net),
+            self.hint(button("Room editor", lambda: self.apply(editor(self.c))), "Room editor"),
+            self.hint(button("Lab settings", lambda: self.apply(settings(self.c))), "Settings"),
         )
         self.left.setMinimumWidth(188)
         self.left.setMaximumWidth(255)
@@ -209,7 +221,7 @@ class Lab(W.QMainWindow):
         self.viewport.wheelEvent = self.zoom
         self.lift = button("Takeoff / land", lambda: e.post("toggle", e.index))
         self.lift.setToolTip(
-            "Enter manual mode and press T to take off or land the selected drone"
+            "Take off or land the selected drone in manual mode"
         )
         self.manual_button = button("Manual", self.manual)
         self.manual_button.setCheckable(True)
@@ -218,10 +230,10 @@ class Lab(W.QMainWindow):
         self.center = column(
             row(
                 self.mode3,
-                button("Home", self.home),
+                self.hint(button("Home", self.home), "Home"),
                 button("Bookmark", self.bookmark),
                 self.recall_button,
-                self.manual_button,
+                self.hint(self.manual_button, "Manual"),
                 self.lift,
             ),
             self.viewport,
@@ -242,11 +254,11 @@ class Lab(W.QMainWindow):
         self.cutbtn = button("Cut motors", lambda: e.post("cut", e.index))
         self.cutbtn.setObjectName("land")
         self.right = column(
-            title("Aircraft"),
+            self.hint(title("Aircraft"), "Next drone"),
             self.which,
             self.inspect,
             row(self.linkbtn, self.cutbtn),
-            title("Camera"),
+            self.hint(title("Camera"), "Camera mode"),
             self.camtype,
             self.camera,
         )
@@ -335,7 +347,7 @@ class Lab(W.QMainWindow):
             lambda i: self.timeline.setValue(self.markers.itemData(i))
         )
         self.playbar = row(
-            button("Open", self.open),
+            self.hint(button("Open", self.open), "Open recording"),
             button("<<", lambda: self.play(-1)),
             button("<", lambda: self.jump(-1)),
             self.timeline,
@@ -388,13 +400,13 @@ class Lab(W.QMainWindow):
             column(
                 row(
                     self.status,
-                    self.runbtn,
+                    self.hint(self.runbtn, "Run"),
                     self.pause,
-                    self.stopbtn,
-                    button("Reset", self.reset),
+                    self.hint(self.stopbtn, "Land"),
+                    self.hint(button("Reset", self.reset), "Reset"),
                     "Speed",
                     self.speed,
-                    self.record,
+                    self.hint(self.record, "Record flights"),
                     self.stats,
                 ),
                 self.split,
@@ -408,6 +420,9 @@ class Lab(W.QMainWindow):
         for (_, sel), mode in zip(self.views[:5], self.prefs.get("feeds", [])):
             sel.setCurrentText(mode)
         self.menus()
+        self.mode3.setItemDelegate(ViewModeDelegate(self))
+        self.hint(self.flags["Estimate"], "Estimated position")
+        self.refresh_shortcuts()
         W.QApplication.instance().installEventFilter(self)
         self.history_time = -1
         self.fps = self.rtf = 0.0
@@ -455,6 +470,20 @@ class Lab(W.QMainWindow):
     def colors(self):
         self.prefs["light"] = not self.prefs.get("light", False)
         theme(self.prefs["light"])
+
+    def hint(self, widget, action):
+        self.shortcut_widgets.append((widget, action, widget.text()))
+        return widget
+
+    def shortcut_label(self, action, label):
+        key = self.actions[action].shortcut().toString(G.QKeySequence.NativeText)
+        return f"{label} ({key})" if key else label
+
+    def refresh_shortcuts(self):
+        for widget, action, label in self.shortcut_widgets:
+            widget.setText(self.shortcut_label(action, label))
+        self.tabs.setTabText(0, self.shortcut_label("Fleet status", "Fleet"))
+        self.tabs.setTabText(2, self.shortcut_label("Camera grid", "Vision"))
 
     def menus(self):
         e = self.engine
@@ -611,6 +640,7 @@ class Lab(W.QMainWindow):
             }
             for k, a in self.actions.items():
                 a.setShortcut(self.prefs["keys"][k])
+            self.refresh_shortcuts()
 
     def toggle(self):
         if self.review:
@@ -1097,9 +1127,8 @@ class Lab(W.QMainWindow):
         self.last_ui = now
         if self.right.isVisible():
             self.camera.show_rgb(self.camera_frame(f, i, self.camtype.currentText()))
-        self.pause.setText(
-            "Resume" if (not self.rate if self.review else e.paused) else "Pause"
-        )
+        paused = not self.rate if self.review else e.paused
+        self.pause.setText(self.shortcut_label("Pause", "Resume" if paused else "Pause"))
         self.status.setText(
             "Replay"
             if self.review
@@ -1154,8 +1183,12 @@ class Lab(W.QMainWindow):
         self.stopbtn.setEnabled(not self.review and e.active)
         self.pause.setEnabled(bool(self.review or e.active))
         self.lift.setEnabled(bool(e.manual and not self.review and not self.in_placement))
-        self.lift.setText("Land drone" if f.flying[i] else "Take off")
-        self.linkbtn.setText("Disconnect" if f.links[i] else "Reconnect")
+        self.lift.setText(
+            self.shortcut_label("Lift or land", "Land drone" if f.flying[i] else "Take off")
+        )
+        self.linkbtn.setText(
+            self.shortcut_label("Toggle link", "Disconnect" if f.links[i] else "Reconnect")
+        )
         self.linkbtn.setEnabled(not self.review)
         self.cutbtn.setEnabled(not self.review and bool(f.flying[i]))
         self.stats.setText(
@@ -1165,7 +1198,8 @@ class Lab(W.QMainWindow):
             (
                 "Left drag to move    Right drag to rotate"
                 if self.mode3.currentText() == "Placement"
-                else "WASD move    Q/E turn    Up/Down altitude    C switch aircraft"
+                else "WASD move    Q/E turn    Up/Down altitude"
+                + "    " + self.shortcut_label("Next drone", "Switch aircraft")
                 if e.manual
                 else f.phase
                 if e.active or self.review

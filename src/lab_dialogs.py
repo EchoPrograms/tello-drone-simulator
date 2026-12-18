@@ -31,8 +31,19 @@ def row(*widgets):
     return box
 
 
+def dialog_owner():
+    # A transient parent lets tiling compositors float dialogs over their owner.
+    app = W.QApplication.instance()
+    return app.activeModalWidget() or app.activeWindow() or next(
+        (w for w in app.topLevelWidgets() if isinstance(w, W.QMainWindow) and w.isVisible()),
+        None,
+    )
+
+
 def dialog(title):
-    d = W.QDialog()
+    d = W.QDialog(dialog_owner())
+    d.setWindowModality(Q.Qt.WindowModal)
+    d.finished.connect(d.deleteLater)
     d.setWindowTitle(title)
     d.resize(700, 610)
     d.box = W.QVBoxLayout(d)
@@ -40,11 +51,13 @@ def dialog(title):
 
 
 def error(e):
-    W.QMessageBox.warning(None, "Tello Lab", str(e))
+    W.QMessageBox.warning(dialog_owner(), "Tello Lab", str(e))
 
 
 def pick(caption, base=RUNS, pattern="*.json"):
-    return W.QFileDialog.getOpenFileName(None, caption, str(base), pattern)[0]
+    return W.QFileDialog.getOpenFileName(
+        dialog_owner(), caption, str(base), pattern
+    )[0]
 
 
 CHOICES = dict(
