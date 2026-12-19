@@ -7,7 +7,7 @@ import numpy as np
 
 ROOMS = {
     "Laboratory": [7, 7, 3.4],
-    "Furnished apartment": [12, 6, 2.8],
+    "Furnished apartment": [14, 10, 2.8],
     "Classroom": [8, 9, 3.4],
     "Gymnasium": [24, 16, 8],
     "Office": [6, 7, 3],
@@ -33,29 +33,54 @@ OBJECTS = {
 
 
 def apartment():
-    """West bedroom, central lounge and east study. Dimensions in metres."""
+    """Six rooms around an offset passage, with clear openings and solid headers."""
     items = []
 
     def put(kind, x, y, z=0, size=None):
         items.append(dict(kind=kind, x=x, y=y, z=z, size=list(size or OBJECTS[kind])))
 
-    for x in (-2, 2):
-        # Two 2 m openings, with solid lintels above the walking route.
-        put("Wall", x, -1.25, size=(.12, 3.5, 2.8))
-        put("Wall", x, 2.75, size=(.12, .50, 2.8))
-        put("Wall", x, 1.5, 2.15, (.12, 2, .65))
-    put("Bed", -4.88, -1.58)
-    put("Cabinet", -3, -2.67)
-    put("Table", -3.63, -2.02, size=(.55, .55, .5))
-    put("Sofa", 0, -2.39, size=(2.28, .94, .43))
-    put("Cabinet", .85, 2.72, size=(1.66, .42, .68))
-    put("Table", 4.72, -2.13, size=(1.9, .86, .76))
-    put("Chair", 4.56, -1.32)
-    put("Cabinet", 2.66, -2.52, size=(.88, .62, 1.62))
-    put("Cabinet", 4.95, 2.65, size=(1.6, .5, 1.1))
-    for side in (-1, 1):
-        put("Window", side * 5.95, 1.4, .87, (.035, 2, 1.35))
-        put("Light", side * 4, 0, 2.68, (.86, .42, .055))
+    def divide(x, low, high, gap, width=1.65):
+        a, b = gap-width/2, gap+width/2
+        for left, right in ((low, a), (b, high)):
+            put("Wall", x, (left+right)/2, size=(.12, right-left, 2.8))
+        put("Wall", x, gap, 2.15, (.12, width, .65))
+
+    # West bedroom and bathroom, central lounge and kitchen, east study
+    # and dining room. Staggered openings prevent line-of-sight shortcuts.
+    for x in (-2.35, 2.35):
+        divide(x, -5, 2.6, 1.48, 1.8)
+        divide(x, 2.6, 5, 3.67)
+    for x, left, right, gap in ((-4.6,-7,-2.35,-4.65),(0,-2.35,2.35,.12),(4.6,2.35,7,4.82)):
+        for a,b in ((left,gap-.78),(gap+.78,right)):
+            put("Wall", (a+b)/2, 2.6, size=(b-a,.12,2.8))
+        put("Wall",gap,2.6,2.15,(1.56,.12,.65))
+        put("Light", x, -.7, 2.70, (.85, .4, .055))
+    put("Bed",-5.76,-3.55)
+    put("Table",-4.57,-4.2,size=(.52,.56,.5))
+    put("Cabinet",-3.13,-4.61,size=(1.36,.62,2.15))
+    put("Cabinet",-6.55,.35,size=(.61,2.2,1.85))
+    put("Wall",-4,-1.72,size=(2.5,.11,2.35))
+    put("Chair",-3.17,-1.29)
+    put("Cabinet",-5.77,4.54,size=(1.9,.68,.86))
+    put("Platform",-6.45,3.4,size=(.86,1.18,.48))
+    put("Window",-5.95,4.12,.48,(.045,1.26,1.49))
+    put("Sofa",-.54,-4.31,size=(2.75,.95,.46))
+    put("Table",-.6,-3.06,size=(1.37,.64,.39))
+    put("Chair",1.55,-3.54)
+    put("Cabinet",1.81,-1.95,size=(.72,.48,1.46))
+    put("Cabinet",-.22,4.62,size=(3.72,.64,.89))
+    put("Cabinet",-1.85,3.05,size=(.72,.68,2.06))
+    put("Table",5.74,-4.29,size=(2.08,.87,.76))
+    put("Chair",5.56,-3.36)
+    put("Cabinet",3.08,-4.61,size=(1.17,.55,1.89))
+    put("Wall",4.72,-1.66,size=(.13,2.62,2.21))
+    put("Cabinet",6.51,-.97,size=(.66,1.93,1.61))
+    put("Table",6.19,3.83,size=(1.14,1.45,.77))
+    for y in (3.4,4.21):
+        put("Chair",5.33,y)
+    for side in (-1,1):
+        for y in (1.46,-3.62):
+            put("Window",side*6.95,y,.85,(.035,1.4,1.5))
     return items
 
 

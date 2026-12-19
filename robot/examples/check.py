@@ -24,7 +24,7 @@ for topic, kind in [
         if isinstance(s, LowState_):
             print("LowState", s.tick, s.foot_force, "CRC", s.crc == CRC().Crc(s))
         elif isinstance(s, SportModeState_):
-            print("Sport position", s.position)
+            print("Sport odometry estimate", s.position)
         else:
             print("LiDAR", s.header.frame_id, s.width, "points")
         ready.set()

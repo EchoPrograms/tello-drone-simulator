@@ -1,5 +1,6 @@
 """Guest SDK2 DDS services. All transport stays in the isolated guest."""
 
+from leg_odometry import Odometry
 import base64
 import json
 import math
@@ -49,8 +50,13 @@ cloud = pub("utlidar/cloud", PointCloud2_)
 joy = pub("wirelesscontroller", WirelessController_)
 
 
+inhibited = True
+
+
 def send(*args):
     with lock:
+        if inhibited and args[0] not in ("Camera", "LiDAR"):
+            return 4202, ""
         if not peer or time.monotonic() - last > 2:
             return 4201, ""
         try:
@@ -159,17 +165,21 @@ video.Start()
 
 
 def publish(tag, data):
-    global image, last, captured
+    global image, last, captured, inhibited
     if tag == b"S":
         meta, state = data.split(b"\n", 1)
-        pos, vel, moving, sticks = json.loads(meta)
+        moving, sticks, inhibited = json.loads(meta)
         s = LowState_.deserialize(state)
         low.Write(s)
         high = unitree_go_msg_dds__SportModeState_()
         high.stamp.sec, ms = divmod(s.tick, 1000)
         high.stamp.nanosec = ms * 1000000
-        high.position, high.velocity = pos, vel
-        high.body_height = pos[2]
+        odom.update(s)
+        high.position = odom.position.tolist()
+        high.velocity = odom.velocity.tolist()
+        high.body_height = float(odom.position[2])
+        high.foot_position_body = odom.local.ravel().tolist()
+        high.foot_speed_body = odom.speed.ravel().tolist()
         high.imu_state, high.foot_force = s.imu_state, s.foot_force
         high.yaw_speed = s.imu_state.gyroscope[2]
         high.mode = 2 if moving else 1
@@ -189,14 +199,18 @@ def publish(tag, data):
         header.stamp.sec = int(stamp)
         header.stamp.nanosec = int(stamp % 1 * 1e9)
         fields = [PointField_(k, 4 * i, 7, 1) for i, k in enumerate("xyz")]
+        fields.extend([PointField_("intensity", 16, 7, 1), PointField_("ring", 20, 4, 1),
+                       PointField_("time", 24, 7, 1)])
+        if (len(data)-8) % 32:
+            raise ValueError("Incompatible LiDAR bridge version")
         cloud.Write(
             PointCloud2_(
                 header,
                 1,
-                (len(data) - 8) // 12,
+                (len(data) - 8) // 32,
                 fields,
                 False,
-                12,
+                32,
                 len(data) - 8,
                 list(data[8:]),
                 True,
@@ -205,11 +219,13 @@ def publish(tag, data):
 
 
 listener = socket.socket(socket.AF_UNIX)
-listener.bind("/bridge/dds")
+listener.bind("/bridge/dds-v2")
 listener.listen(1)
 while True:
     conn, _ = listener.accept()
     conn.settimeout(4)
+    inhibited = True
+    odom = Odometry()
     peer = conn
     try:
         with conn, conn.makefile("rb") as inp:

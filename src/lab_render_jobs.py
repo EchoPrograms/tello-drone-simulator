@@ -36,11 +36,11 @@ def prepare_image(pixels, size):
     )
 
 
-def preview(renderer, project, frame, history, flags, index, size):
+def preview(renderer, project, frame, history, flags, index, size, crop=True):
     start = time.perf_counter()
     img = raster(renderer)
     overlay(img, frame, project, history, flags, index)
-    if img.shape[1] == 960 and size.width()/max(1, size.height()) < 1.38:
+    if crop and img.shape[1] == 960 and size.width()/max(1, size.height()) < 1.38:
         img = img[:, 98:-98]
         original = project
         def project(point):
@@ -72,7 +72,8 @@ class RenderLane(Q.QObject):
         glfw.make_context_current(None)
         project = renderer.prepare_view()
         future = self.worker.submit(preview, renderer.renderer, project, frame,
-                                    tuple(history), flags, index, size)
+                                    tuple(history), flags, index, size,
+                                    getattr(renderer, "c", {}).get("room") != "Furnished apartment")
         self.pending = future, key, frame, mode
         future.add_done_callback(self.ready.emit)
 

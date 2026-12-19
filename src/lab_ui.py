@@ -910,7 +910,7 @@ class Lab(W.QMainWindow):
         if self.renderer:
             cam = self.renderer.cam
             if self.c.get("room") == "Furnished apartment":
-                cam.azimuth, cam.elevation, cam.distance = 90, -64, 11.5
+                cam.azimuth, cam.elevation, cam.distance = 90, -69, 15.5
                 cam.lookat[:] = [0, 0, .35]
                 return
             cam.lookat[:] = [0, 0, 0.23]
@@ -1073,20 +1073,27 @@ class Lab(W.QMainWindow):
         img = np.empty((540, 960, 3), np.uint8)
         cv.rectangle(img, (0, 0), (959, 539), bg, -1)
 
+        # Keep placement at the launch mat scale used by the drag handler.
+        scale = 150
+        if self.renderer.c.get("room") == "Furnished apartment" and not self.in_placement:
+            width, depth, _ = self.renderer.c["dimensions"]
+            scale = min(900 / width, 470 / depth)
+
         def project(p):
             return tuple(
-                np.clip([480 + 150 * p[0], 270 - 150 * p[1]], -3000, 3000).astype(int)
+                np.clip([480 + scale * p[0], 270 - scale * p[1]], -3000, 3000).astype(int)
             )
 
         def batch(points):
-            xy = points[..., :2] * [150, -150] + [480, 270]
+            xy = points[..., :2] * [scale, -scale] + [480, 270]
             return np.clip(xy, -3000, 3000).astype(np.int32), np.ones(xy.shape[:-1], bool)
 
         project.batch = batch
-        cv.rectangle(img, (255, 45), (705, 495), (26, 49, 62), -1)
+        cv.rectangle(img, project((-1.5, 1.5)), project((1.5, -1.5)), (26, 49, 62), -1)
         for j in range(7):
-            cv.line(img, (255, 45 + j * 75), (705, 45 + j * 75), (50, 77, 92))
-            cv.line(img, (255 + j * 75, 45), (255 + j * 75, 495), (50, 77, 92))
+            z = (j - 3) * .5
+            cv.line(img, project((-1.5, z)), project((1.5, z)), (50, 77, 92))
+            cv.line(img, project((z, -1.5)), project((z, 1.5)), (50, 77, 92))
         for k, p, b in config.obstacles(self.renderer.c):
             if k != "Ceiling" and not (k == "Wall" and p[2] - b[2] > 2):
                 cv.rectangle(img, project(p - b), project(p + b), (119, 102, 84), 2)
@@ -1207,6 +1214,7 @@ class Lab(W.QMainWindow):
         if (
             self.project
             and img.shape[1] == 960
+            and (self.in_placement or r.c.get("room") != "Furnished apartment")
             and self.viewport.width() / max(1, self.viewport.height()) < 1.38
         ):
             offset = 142 if self.top else 98

@@ -8,7 +8,7 @@ This local Linux fork runs one free-base Go2 and five Tellos in the same MuJoCo 
 ./go2-lab
 ```
 
-Use **Drive Go2 (Ctrl+M)** above the viewport. Hold **W/S** to walk, **A/D** to strafe and **Q/E** to turn. Release to stand. **End** exits driving. In the **Go2** tab choose the keyboard or gamepad, inspect the front camera and LiDAR, or select a program and press **Run demo**. Use **Fly drone (M)** to switch targets. **Space** pauses the shared clock.
+Use **Drive Go2 (Ctrl+M)** above the viewport. Use **W/S** or **↑/↓** to walk, **A/D** to strafe and **Q/E** or **←/→** to turn. Hold **Shift** for fine control. Release to stand. **End** exits driving. In the **Go2** tab choose the keyboard or gamepad, inspect the front camera and LiDAR, or select a program and press **Run demo**. Use **Fly drone (M)** to switch targets. **Space** pauses the shared clock.
 
 ![Go2 controls and sensor views in Lab](docs/go2-lab.png)
 
@@ -25,12 +25,12 @@ python /lab/examples/check.py
 
 Try the simulation examples in /lab/examples after checking the sensors. Use DDS domain 0 on loopback. The guest has no external network and keeps its home under sim-runs/robot/home. Save your work and choose **Go2 → Stop host** to end guest sessions. Closing Lab leaves the host running. Use `./robot/build` to rebuild the image. Use `./go2-lab --guest` to start the host before opening Lab. An already running guest connects automatically.
 
-The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Dock 1 uses simulated external tracking to land directly on the trunk. Contact can fail. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on ground truth, service coverage and timing.
+The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Dock 1 uses simulated external tracking to land directly on the trunk. Contact can fail. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on odometry drift, service coverage and timing.
 
 ## Map the furnished apartment
 
-1. Run `./go2-lab --guest` or choose **Start host** in the Go2 tab.
-2. Choose **Go2 → LiDAR mapping and exploration → Load apartment**. Confirm to replace the saved room layout and reset the simulation. The 12 × 6 m apartment has a bedroom, lounge and study connected by two doorways.
+1. Run `./go2-lab` and choose **Go2 → Start host**. No robot or physical network is required. If the previous host is running, save your work and choose **Stop host** then **Start host** once to load the new bridge.
+2. Choose **Go2 → LiDAR mapping and exploration → Load apartment**. Confirm to replace the saved room layout and reset the simulation. The 14 × 10 m layout connects a lounge, kitchen, bathroom, bedroom, study and dining room through staggered doorways.
 3. Choose **Explore** for autonomous motion. For manual mapping, choose **Map**, enable **Drive Go2** with **Ctrl+M**, then return to **Mapping** to watch the map. The first scan starts a new map. **Stop** saves it. **End** interrupts UI exploration.
 
 ![Go2 exploring the furnished apartment with the measured occupancy grid below the scene](docs/go2-mapping.png)
@@ -44,7 +44,9 @@ python /lab/examples/explore.py --seconds 150 --output ~/world-map
 
 The UI reads `~/world-map/map.png` from guest storage, also available at `sim-runs/robot/home/world-map/` on the workstation. Copy results before starting another run in the same directory. The compressed `world.npz` stores the observed 3D voxel centers in metres (`points_xyz`), robot track (`path_xy`), scan count (`scans`) and 10 cm grid (`occupancy[y,x]`, −1 unknown, 0 free, 100 occupied). Grid indices convert to metres with `origin_xy + cell_m * [x,y]` using a NumPy array for the indices.
 
-The guest pairs `rt/utlidar/cloud` with `rt/sportmodestate` within 35 ms. The simulated Sport pose provides ground truth. This is pose-assisted mapping without scan matching or loop closure. The guest receives no room geometry or predefined route. Explore turns to survey, scores unvisited viewpoints near unknown cells, checks footprint clearance and sends SDK2 Sport velocity requests. It stops when it runs out of reachable targets or simulated time, or sensor updates go stale. Low objects such as parked Tellos can fall below the obstacle band. Coverage and collision avoidance are not guaranteed. Use this example only in simulation.
+The guest receives SDK2 clouds and Sport estimates. Its position comes from the IMU, joint encoders and foot loads. The mapper corrects drift with KISS-ICP and a GTSAM pose graph. The guest has no floor plan, reference pose or predefined route. **Pose comparison** aligns the tracks in Lab for evaluation. **Record scans** saves inputs for offline replay. **Go2 → Stop motion** requests Stand and blocks further drive commands until released.
+
+Explore uses reachable viewpoints, footprint clearance and a separate forward obstacle check. It can miss glass, low objects or moving obstacles and can leave rooms unexplored. Keep autonomous tests in simulation. See [mapping, offline validation and transfer limits](docs/go2-slam.md) for the SDK2 contract and a reproducible test with Unitree’s indoor recording.
 
 ## Smooth playback
 

@@ -12,15 +12,17 @@ import numpy as np
 from PySide6 import QtCore as Q
 from PySide6 import QtWidgets as W
 
-from go2_bridge import Guest
+from go2_bridge import Guest, LINK
 from go2_motion import PROGRAMS
-from go2_sensors import plan, scan
+from go2_sensors import plan, sweep, pose_at
 from go2_terminal import Terminal
 from lab_dialogs import button, combo, row
 from lab_style import toolbar
 import lab_render_jobs as rendering
 
 KEYS = "WASDQE"
+ARROWS = {Q.Qt.Key_Up: ord("W"), Q.Qt.Key_Down: ord("S"),
+          Q.Qt.Key_Left: ord("Q"), Q.Qt.Key_Right: ord("E")}
 
 # LiDAR runs alongside camera readback. The owning job always waits for
 # this helper before releasing the detached sensor pose.
@@ -40,19 +42,19 @@ def _encode(rgb):
     return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
 
 
-def _sample_lidar(model, data, count, size):
-    pts = scan(model, data, count)
+def _sample_lidar(model, data, count, size, previous):
+    pts, packet, stamp = sweep(model, data, count, previous=previous)
     preview = plan(pts, *size) if size else None
     if preview is not None:
         preview.flags.writeable = False
-    return pts, preview
+    return pts, preview, struct.pack("<d", stamp) + packet.tobytes()
 
 
 def _capture(model, pose, camera, detail, rgb_sample, scan_sample, count, size,
-             scan_needed, streaming, threaded):
+             scan_needed, streaming, threaded, previous=None):
     scan_job = None
     if scan_needed:
-        scan_job = _SENSOR.submit(_sample_lidar, model, pose, count, size)
+        scan_job = _SENSOR.submit(_sample_lidar, model, pose, count, size, previous)
     try:
         if camera is not None:
             rgb = rendering.raster(camera) if threaded else camera.render()
@@ -110,7 +112,7 @@ class Panel:
         self.moving = False
         self.drive = lab.drive_button
         self.drive.setToolTip(
-            "Drive with W/S, strafe with A/D, turn with Q/E. End stops."
+            "W/S or ↑↓ drive, A/D strafe, Q/E or ←→ turn. Hold Shift for fine control. End stops."
         )
         self.drive.setCheckable(True)
         self.mode = combo(["Scripts / SDK2", "Keyboard", "Gamepad"])
@@ -170,10 +172,15 @@ class Panel:
         self.power = button("Start host", self.power_clicked)
         self.open_shell = button("Terminal", self.open_terminal)
         self.host_status = W.QLabel("Checking host")
+        self.brake = W.QPushButton("Stop motion")
+        self.brake.setCheckable(True)
+        self.brake.setToolTip("Stop Go2 motion and block all manual and SDK2 commands until released")
+        self.brake.toggled.connect(self.emergency)
         self.hostbar = toolbar(
             "Ubuntu 22.04",
             self.power,
             self.open_shell,
+            self.brake,
             None,
             self.host_status,
             None,
@@ -311,7 +318,14 @@ class Panel:
         else:
             self.mode.setCurrentIndex(0)
 
+    def emergency(self, engaged):
+        self.guest.inhibit = engaged
+        self.brake.setText("Release stop" if engaged else "Stop motion")
+        self.halt()
+        self.engine.post("motion_lock", engaged)
+
     def changed(self, index):
+        self.guest.manual = bool(index)
         if self.mapping.exploring:
             self.mapping.stop()
         self.stand()
@@ -352,13 +366,13 @@ class Panel:
 
     def event(self, event):
         key = event.key()
-        if key not in map(ord, KEYS):
+        if key not in ARROWS and key not in map(ord, KEYS):
             return False
         if event.type() == Q.QEvent.KeyRelease and key in self.keys:
             if not event.isAutoRepeat():
                 self.keys.discard(key)
             return True
-        if self.mode.currentIndex() != 1 or event.modifiers() or not self.can_drive():
+        if self.mode.currentIndex() != 1 or event.modifiers() & ~(Q.Qt.KeypadModifier | Q.Qt.ShiftModifier) or not self.can_drive():
             return False
         if event.type() == Q.QEvent.KeyPress:
             self.keys.add(key)
@@ -387,14 +401,15 @@ class Panel:
         self.pad.setText(
             (
                 "SDK2 / scripts",
-                "W/S drive    A/D strafe    Q/E turn",
+                "W/S or ↑↓ drive    A/D strafe    Q/E or ←→ turn    Shift slow",
                 "Left stick drive    Right stick turn",
             )[mode]
         )
         axes = np.zeros(3)
         if mode and self.can_drive():
             if mode == 1:
-                w, a, s, d, q, e = [int(ord(k) in self.keys) for k in KEYS]
+                held = {ARROWS.get(key, key) for key in self.keys}
+                w, a, s, d, q, e = [int(ord(k) in held) for k in KEYS]
                 axes[:] = [w - s, a - d, q - e]
             else:
                 pad = (
@@ -420,6 +435,9 @@ class Panel:
             self.keys.clear()
             if mode and self.engine.manual:
                 self.pad.setText("Drone manual mode owns input")
+        axes[:2] /= max(1., np.linalg.norm(axes[:2]))
+        if mode == 1 and W.QApplication.keyboardModifiers() & Q.Qt.ShiftModifier:
+            axes *= .45
         if axes.any():
             self.moving = True
             self.guest.sticks = (-axes[1], axes[0], -axes[2], 0.0)
@@ -436,13 +454,14 @@ class Panel:
         live = not self.lab.review and bool(f.gait)
         if hasattr(self, "mapping"):
             self.mapping.update(now, live)
-        self.panel.setEnabled(live)
-        self.drive.setEnabled(live)
+        locked = getattr(self.guest, "inhibit", False)
+        self.panel.setEnabled(live and not locked)
+        self.drive.setEnabled(live and not locked)
         if self.guest.lidar is not None:
             self.laser.setChecked(self.guest.lidar)
             self.guest.lidar = None
         self.run.setEnabled(
-            live
+            live and not locked
             and (
                 self.program.currentText() != "Dock 1 (mocap)"
                 or (not self.engine.active and not f.flying.any())
@@ -450,7 +469,7 @@ class Panel:
         )
         self.control(now)
         self.status.setText(
-            "SDK2 guest connected" if self.guest.connected else "SDK2 guest offline"
+            "Motion locked" if locked else "SDK2 guest connected" if self.guest.connected else "Restart host for new sensor bridge" if self.running and LINK.with_name("dds").exists() else "SDK2 guest offline"
         )
         if not live:
             self.notice.setText("Live sensors unavailable in review")
@@ -469,7 +488,9 @@ class Panel:
             and (active or streaming)
             and now - self.last_video >= 1 / int(self.rate.currentText())
         )
-        laser = self.laser.isChecked() and now - self.last_scan >= 0.1
+        if f.t < self.last_scan or getattr(self, "scan_model", None) is not r.model:
+            self.last_scan, self.previous_pose, self.scan_model = 0., None, r.model
+        laser = self.laser.isChecked() and f.t - self.last_scan >= .1 - 1e-8
         if not self.camera.isChecked():
             self.rgb.setText("Camera disabled")
             self.guest.frames[b"V"] = b""
@@ -496,7 +517,7 @@ class Panel:
             self.last_video = _sample_time(self.last_video, now, 1 / int(self.rate.currentText()))
         count, size = None, None
         if laser:
-            self.last_scan = _sample_time(self.last_scan, now, 0.1)
+            self.last_scan = _sample_time(self.last_scan, f.t, 0.1)
             count = int(self.density.currentText())
             if active:
                 size = int(self.span.currentText()), self.lidar.width(), self.lidar.height()
@@ -506,19 +527,21 @@ class Panel:
             glfw.make_context_current(None)
         pose = copy(r.data) if threaded and scan_needed else r.data
         args = (r.model, pose, r.go2_rgb if fresh else None, detail, r.rgb_sample,
-                r.scan_sample, count, size, scan_needed, video and streaming, threaded)
+                r.scan_sample, count, size, scan_needed, video and streaming, threaded, self.previous_pose)
+        if scan_needed:
+            self.previous_pose = pose_at(pose)
 
         def publish(samples):
             rgb_sample, scan_sample = samples
             if r.loaded is f:
                 r.rgb_sample, r.scan_sample = samples
             if laser and self.laser.isChecked():
-                pts, preview = scan_sample[1]
+                pts, preview, packet = scan_sample[1]
                 if active:
                     self.hits.setText(f"{len(pts)} hits")
                     self.lidar.show_rgb(preview)
                 if self.guest.connected:
-                    self.guest.frames[b"L"] = struct.pack("<d", f.t) + pts.tobytes()
+                    self.guest.frames[b"L"] = packet
             if video and self.camera.isChecked():
                 _, rgb, jpeg = rgb_sample
                 if active:

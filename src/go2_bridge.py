@@ -11,7 +11,7 @@ import threading
 import time
 from tello_paths import RUNS
 
-LINK = RUNS / "robot/link/dds"
+LINK = RUNS / "robot/link/dds-v2"
 
 
 class Guest(threading.Thread):
@@ -22,6 +22,8 @@ class Guest(threading.Thread):
         self.stop = threading.Event()
         self.frames = dict.fromkeys((b"S", b"L", b"V"))
         self.lidar = None
+        self.inhibit = False
+        self.manual = False
         self.video_until = 0.0
         self.sticks = (0.0, 0.0, 0.0, 0.0)
 
@@ -29,10 +31,9 @@ class Guest(threading.Thread):
         if not self.connected:
             return
         info = [
-            s.data.qpos[35:38].tolist(),
-            s.data.qvel[30:33].tolist(),
             s.dog.mode != "Stand",
             self.sticks,
+            self.inhibit or self.manual,
         ]
         self.frames[b"S"] = json.dumps(info).encode() + b"\n" + s.dog.state.serialize()
 
@@ -47,6 +48,8 @@ class Guest(threading.Thread):
             self.video_until = time.monotonic() + 1.0
         elif mode == "LiDAR" and isinstance(data[1], bool):
             self.lidar = data[1]
+        elif self.inhibit or self.manual:
+            return
         elif mode == "low":
             from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_
 

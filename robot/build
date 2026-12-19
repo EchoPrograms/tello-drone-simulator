@@ -13,4 +13,4 @@ if [[ ! -d ../logs/unitree_sdk2/.git ]]; then
 fi
 mkdir "$ctx/unitree_sdk2"
 git -C ../logs/unitree_sdk2 archive "$revision" | tar -x -C "$ctx/unitree_sdk2"
-docker build -t tello-go2-edu:local -f Dockerfile "$ctx"
+docker build -t tello-go2-edu:slam1 -f Dockerfile "$ctx"

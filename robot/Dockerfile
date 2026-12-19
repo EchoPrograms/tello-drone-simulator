@@ -16,3 +16,7 @@ RUN cmake -S /opt/unitree_sdk2 -B /tmp/cpp -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_
 RUN for app in go2_video_client go2_sport_client go2_stand_example; do \
     g++ -std=c++17 -O2 -I/opt/unitree_robotics/include/ddscxx -I/opt/unitree_robotics/include /opt/unitree_sdk2/example/go2/$app.cpp \
     -L/opt/unitree_robotics/lib -lunitree_sdk2 -lddscxx -lddsc -pthread -o /usr/local/bin/$app || exit 1; done
+
+# Direct registration bindings and Pose2 graph solver. Use Ubuntu NumPy/OpenCV.
+RUN pip install --no-cache-dir --no-deps 'kiss-icp==1.2.3' 'gtsam==4.2' && \
+    python -c 'import gtsam; from kiss_icp.pybind import kiss_icp_pybind'

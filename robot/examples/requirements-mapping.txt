@@ -1,0 +1,5 @@
+# Python 3.10. Install alongside the Unitree SDK2 Python environment.
+numpy>=1.21,<2
+opencv-python-headless<4.12
+kiss-icp==1.2.3
+gtsam==4.2

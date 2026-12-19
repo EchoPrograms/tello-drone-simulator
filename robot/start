@@ -19,16 +19,19 @@ Host go2
     StrictHostKeyChecking yes
     ProxyCommand /usr/bin/python3 "$PWD/robot/proxy.py" "$root/link/ssh"
 END
-docker image inspect tello-go2-edu:local >/dev/null 2>&1 || robot/build
+docker image inspect tello-go2-edu:slam1 >/dev/null 2>&1 || robot/build
 if ! docker inspect -f '{{.State.Running}}' tello-go2-edu 2>/dev/null | grep -qx true; then
   docker run --rm -d --init --network none --hostname go2 --name tello-go2-edu \
     --pids-limit 512 --security-opt no-new-privileges \
     -e HOST_UID="$(id -u)" -v "$PWD/robot:/lab:ro" -v "$root/link:/bridge" \
     -v "$root/home:/home/unitree" -v "$root/id.pub:/authorized:ro" \
-    -v "$root/host/key:/hostkey:ro" tello-go2-edu:local bash /lab/boot
+    -v "$root/host/key:/hostkey:ro" tello-go2-edu:slam1 bash /lab/boot
+elif [[ -S "$root/link/dds" && ! -S "$root/link/dds-v2" ]]; then
+    echo "Older bridge running. Choose Stop host, then Start host in Go2." >&2
+    exit 1
 fi
 for i in {1..50}; do
-    if [[ -S "$root/link/dds" ]] && ssh -F "$root/config" go2 'echo "Go2 EDU guest ready"' 2>/dev/null; then
+    if [[ -S "$root/link/dds-v2" ]] && ssh -F "$root/config" go2 'echo "Go2 EDU guest ready"' 2>/dev/null; then
         echo 'ssh -F sim-runs/robot/config go2'
         exit 0
     fi

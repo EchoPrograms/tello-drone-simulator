@@ -28,7 +28,7 @@ img{width:100%;display:block}small{display:block;font-size:9pt;color:#42555e;mar
 <section><h1>Operate the shared scene</h1>
 <p>The dog and aircraft share a simulation clock. Start on level ground with room to move. Use the status line to confirm the active target and motion before pressing a key.</p>
 <table><tr><th>Control</th><th>Behavior with default bindings</th></tr>
-<tr><td>Drive Go2<br>Ctrl+M</td><td>Open Go2, follow the dog and select Keyboard. W/S drive forward and back, A/D strafe, Q/E turn. Release to stand. Press End to exit manual drive and request Stand.</td></tr>
+<tr><td>Drive Go2<br>Ctrl+M</td><td>Open Go2, follow the dog and select Keyboard. W/S or ↑↓ drive, A/D strafe, Q/E or ←→ turn. Hold Shift to slow down. Release to stand. End exits drive mode.</td></tr>
 <tr><td>Go2 → Input</td><td>Gamepad uses the left stick for travel and right horizontal axis for turning. Adjust sensitivity and dead zone under Lab settings. A mapped GLFW controller is required.</td></tr>
 <tr><td>Fly drone · M</td><td>Select the aircraft, then use T to take off or land. WASD translates, Left/Right or Q/E turn, Up/Down change height. C cycles aircraft. Drone manual input takes priority.</td></tr>
 <tr><td>Space · R · Home</td><td>Pause active motion, reset the scene, or restore the overview. Reset does not reset the camera. Pause affects simulation time. Guest programs use wall time.</td></tr>
@@ -63,9 +63,9 @@ python experiment.py lo</pre>
 <table><tr><th>Interface</th><th>Implementation and limits</th></tr>
 <tr><td>rt/lowstate</td><td>LowState_ with joint angle, speed, estimated torque, IMU, foot loads, tick and CRC. Some fields, including battery telemetry, remain defaults. Verify field coverage before using a value.</td></tr>
 <tr><td>rt/lowcmd</td><td>LowCmd_ with CRC. Release motion mode first through MotionSwitcherClient. Mode 1 motors use torque and PD targets. Refresh commands continuously. After 100 ms of simulation time without a new command, Lab requests Stand.</td></tr>
-<tr><td>rt/sportmodestate</td><td>SportModeState_ includes simulated world position and velocity, pitch and other IMU data. These position fields are ground truth. The guest suppresses publication while motion mode is released.</td></tr>
+<tr><td>rt/sportmodestate</td><td>Local position and velocity estimated from joint encoders, load-bearing feet and IMU. Slip and sensor bias cause drift. Suppressed while motion mode is released.</td></tr>
 <tr><td>rt/wirelesscontroller</td><td>Analog axes from Lab drive inputs. Button bits and physical radio timing are absent.</td></tr>
-<tr><td>rt/utlidar/cloud</td><td>PointCloud2_ with little-endian float32 XYZ in metres, relative to the head sensor with axes parallel to the body. No intensity, ring index or per-point time.</td></tr>
+<tr><td>rt/utlidar/cloud</td><td>PointCloud2_ in head axes. Each 32-byte point contains float32 XYZ in metres, intensity, uint16 ring and relative time in seconds. Header time marks scan start.</td></tr>
 <tr><td>rt/utlidar/switch</td><td>String_ ON or OFF changes the live scanner. VideoClient.GetImageSample returns a compressed JPEG through the videohub service.</td></tr></table>
 <h2>Sport client coverage</h2>
 <p>Move takes forward and lateral speed in m/s and yaw in rad/s. Refresh within 350 ms of simulated time. StopMove, BalanceStand, StandUp, RecoveryStand and RiseSit map to Stand. StandDown maps to Crouch. Sit, Damp, FrontJump and HandStand have local controllers. Unsupported RPCs can fail.</p>
@@ -102,8 +102,8 @@ python experiment.py lo</pre>
 <table><tr><th>Control</th><th>Interpretation</th></tr>
 <tr><td>Rays</td><td>1,600, 3,200 or 6,400 attempted directions per scan. At 10 scans per second the highest setting attempts 64,000 rays/s. Fewer returns are normal.</td></tr>
 <tr><td>Radius</td><td>Changes display scale. One-metre rings and the forward arrow orient the plan view. Color encodes relative height. The published cloud retains its range.</td></tr>
-<tr><td>Scan geometry</td><td>Forward/down inclined head. Time-varying sample directions intersect the scene. Valid distances receive 1 cm standard deviation Gaussian noise.</td></tr></table>
-<p>All rays in a scan use one pose. The approximation omits exact rotating optics, material-dependent return strength, timing skew and environmental interference. Scan registration tests should account for these simplifications.</p>
+<tr><td>Scan geometry</td><td>Nominal 45° mount. Rotating arcs, eight pose intervals, range noise and 4.5 mm quantization. Glass often loses returns.</td></tr></table>
+<p>Color approximates reflectivity. Ray timing and intensity are models. Moving objects use one pose per scan. Unitree’s public indoor recording uses different packet timing. Check the frame, clock and mount before comparing data.</p>
 <h2>Drone vision</h2>
 <p>The drone downward camera builds an image of the mat with illumination, blur and noise. The dog occludes the mat through projected shapes. Inspect Vision and the estimated-position overlay to understand drift. Changing the surface can remove useful features. A large error alone does not imply a link timeout.</p>
 </section>
@@ -125,13 +125,13 @@ python experiment.py lo</pre>
 <section><h1>Map the apartment with LiDAR</h1>
 <p>Start the Ubuntu host in Go2. Open Go2 → LiDAR mapping and exploration. Choose Load apartment to replace the saved room and reset. Explore drives the robot for up to 150 simulated seconds. For manual control, choose Map, press Ctrl+M and return to Mapping. Stop saves the current map.</p>
 <img src="go2-mapping.png" alt="Overhead apartment view and the robot’s live occupancy map">
-<small>Blue shows the measured track, orange the route and red the robot. Light cells indicate free floor, dark cells obstacles and gray cells unknown space. Positive Y points up.</small>
+<small>Blue shows SLAM, violet leg odometry, green a loop closure and orange the route. Pose comparison adds the reference path in Lab only. The drift allowance is a heuristic.</small>
 <h2>How the robot navigates</h2>
-<p>The guest pairs SDK2 clouds and Sport poses within 35 ms. It projects returns into a 10 cm voxel grid, estimates free floor along low rays and marks obstacles between 5.5 and 61 cm high. Explore surveys, selects reachable viewpoints and sends Sport Move commands. It knows no floor plan. The Sport pose comes from simulator ground truth, so localization drift and loop closure are outside this experiment.</p>
-<p>Watch for low objects, moving obstacles and missed gaps. A stopped run does not prove complete coverage. Stale scans interrupt exploration. Keep the example on the simulated guest.</p>
+<p>IMU and stance estimates compensate for motion during a scan. KISS-ICP 1.2.3 registers returns. GTSAM 4.2 adjusts keyframes after a verified revisit. Explore selects viewpoints on a 10 cm grid and sends SDK2 Move commands. The guest receives no true pose or floor plan.</p>
+<p>Low obstacles and glass can escape detection. Stale data or poor registration stop exploration. Go2 → Stop motion requests Stand and blocks commands until released.</p>
 <h2>Repeat an experiment in Terminal</h2>
 <pre>python /lab/examples/explore.py --seconds 90 --output ~/trial-1</pre>
-<p>Enable LiDAR first. Use Ctrl+C to stop a terminal run. The UI writes <code>map.png</code> and <code>world.npz</code> to <code>~/world-map</code> in Ubuntu. Save a copy between runs. The README describes the grid coordinates and array fields.</p></section>
+<p>Enable LiDAR first. Ctrl+C ends a terminal run. Lab reads <code>~/world-map/map.png</code>. Select Record scans for offline replay. See docs/go2-slam.md for the validation procedure.</p></section>
 <script>
 document.querySelectorAll("section").forEach((p,i)=>{
 p.insertAdjacentHTML("afterbegin",'<header><b>Tello Lab &nbsp; / &nbsp; Go2 EDU</b><span>Operator and simulation guide</span></header>')

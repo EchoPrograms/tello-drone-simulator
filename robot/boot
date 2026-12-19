@@ -3,7 +3,7 @@ set -eu
 if [ "$(id -u unitree)" != "$HOST_UID" ]; then usermod -u "$HOST_UID" unitree; fi
 install -m 600 /hostkey /etc/ssh/ssh_host_ed25519_key
 install -o unitree -m 600 /authorized /etc/ssh/unitree.pub
-rm -f /bridge/{ssh,dds}
+rm -f /bridge/{ssh,dds-v2}
 /usr/sbin/sshd -o ListenAddress=127.0.0.1 -o PermitRootLogin=no -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AuthorizedKeysFile=/etc/ssh/unitree.pub -o AllowUsers=unitree -o DisableForwarding=yes
 runuser -u unitree -- socat UNIX-LISTEN:/bridge/ssh,mode=600,fork TCP:127.0.0.1:22 &
 exec runuser -u unitree -- python -u /lab/server.py

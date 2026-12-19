@@ -1,5 +1,9 @@
 """Launch fixed SDK2 guest examples over SSH and display their map artifact."""
 
+from collections import deque
+import math
+import numpy as np
+import cv2
 from PySide6 import QtCore as Q
 
 from lab_dialogs import button
@@ -29,19 +33,28 @@ class Mapping:
         self.status = W.QLabel("Offline")
         self.status.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
         self.apartment = button("Load apartment", self.load_room)
-        self.apartment.setToolTip("Apply the furnished three-room preset and reset the scene")
+        self.apartment.setToolTip("Apply the furnished six-room preset and reset the scene")
         self.mapper = button("Map", lambda: self.start(False))
         self.mapper.setToolTip("Record LiDAR while you drive or run a demo")
         self.explore = button("Explore", lambda: self.start(True))
         self.explore.setToolTip("Let the guest choose viewpoints and drive the Go2 for up to 150 s")
+        self.record = W.QCheckBox("Record scans")
+        self.record.setToolTip("Save paired clouds and odometry in a new folder under ~/world-map for offline replay")
+        self.history = deque(maxlen=18000)
+        self.view = W.QComboBox()
+        self.view.addItems(["Occupancy", "Raw scan", "Registered scan", "ICP features", "Pose comparison"])
+        self.view.setAccessibleName("Mapping display")
+        self.view.currentIndexChanged.connect(self.redraw)
+        self.legend = W.QLabel()
+        self.legend.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
         self.cancel = button("Stop", self.stop)
         self.cancel.setEnabled(False)
         self.tab = column(
             toolbar(self.apartment, None, self.mapper, self.explore, self.cancel,
-                    None, "LiDAR + Sport pose (sim truth)"),
+                    None, self.record, None, self.view),
             self.preview,
             self.status,
-            W.QLabel("Light floor   ·   Dark obstacles   ·   Gray unknown   ·   Blue track   ·   Orange route   ·   Red Go2"),
+            self.legend,
         )
         self.tab.layout().setStretch(1, 1)
         self.lab.tabs.addTab(self.tab, "Mapping")
@@ -67,14 +80,16 @@ class Mapping:
         self.panel.laser.setChecked(True)
         self.exploring = explore
         self.stopping = False
+        self.history.clear()
         self.modified = self.mtime()
         self.source = None
         self.preview.setText("Waiting for the first scan…")
         self.status.setText("Connecting to the Ubuntu guest…")
         script = "explore" if explore else "map_rooms"
+        record = " --record" if self.record.isChecked() else ""
         self.process.start("ssh", [
             "-T", "-o", "ConnectTimeout=4", "-F", str(RUNS / "robot/config"),
-            "go2", f"exec python -u /lab/examples/{script}.py --managed",
+            "go2", f"exec python -u /lab/examples/{script}.py --managed{record}",
         ])
 
     def output(self):
@@ -113,16 +128,74 @@ class Mapping:
         except OSError:
             return None
 
+    def redraw(self):
+        self.modified = None
+        self.last_read = 0.
+
+    def diagnostics(self, image, running):
+        mode = self.view.currentIndex()
+        self.legend.setText("Light floor   ·   Dark obstacles   ·   Gray unknown   ·   Blue SLAM   ·   Violet leg odometry   ·   Green closure   ·   Orange route")
+        if not mode:
+            return image
+        with np.load(self.path.with_name("diagnostics.npz"), allow_pickle=False) as d:
+            pos = d["pos"]
+            if mode == 4:
+                self.legend.setText("Pose comparison requires a live mapping session")
+                if not running or not self.history:
+                    return image
+                # The guest never sees this host-only time series.
+                first, stamp = float(d["first"]), float(d["stamp"])
+                samples = [row for row in self.history if first-.025 <= row[0] <= stamp+.025]
+                if not samples or abs(samples[0][0]-first) > .08 or abs(samples[-1][0]-stamp) > .08:
+                    self.legend.setText("Waiting for synchronized poses")
+                    return image
+                _, start, heading = samples[0]
+                c, s = math.cos(heading), math.sin(heading)
+                xy = (np.array([row[1] for row in samples])-start) @ [[c,-s],[s,c]]
+                delta = np.linalg.norm(xy[-1]-pos[:2])
+                angle = math.remainder(float(d["yaw"])-samples[-1][2]+heading, 2*math.pi)
+                pixels = (xy-d["origin"])*[1,-1]*float(d["scale"])+3
+                painter = G.QPainter(image)
+                try:
+                    painter.setPen(G.QPen(G.QColor("#a62612"), 3, Q.Qt.DashLine))
+                    painter.drawPolyline(G.QPolygonF([Q.QPointF(*p) for p in pixels[::3]]))
+                    painter.drawEllipse(Q.QPointF(*pixels[-1]), 8, 8)
+                finally:
+                    painter.end()
+                self.legend.setText(f"Dashed reference   ·   Blue SLAM   ·   Start-aligned error   {100*delta:.1f} cm    {math.degrees(angle):+.1f}°")
+                return image
+            key = ("raw", "registered", "features")[mode-1]
+            points = d[key]
+            if mode > 1:
+                points = points-pos
+            canvas = np.full((640, 880, 3), (28,32,36), np.uint8)
+            for r in (100,200,300):
+                cv2.circle(canvas, (440,320), r, (64,71,76))
+            x,y = np.rint(points[:,:2]*[50,-50]+[440,320]).astype(int).T
+            ok = (x>=0)&(x<880)&(y>=0)&(y<640)
+            canvas[y[ok],x[ok]] = (224,231,234)
+            cv2.drawMarker(canvas, (440,320), (244,156,66), cv2.MARKER_CROSS, 12, 2)
+            axes = "Sensor origin, forward right" if mode == 1 else "Estimated base, map +X right"
+            self.legend.setText(f"{axes}   ·   2 m rings   ·   {len(points):,} points")
+            return G.QPixmap.fromImage(G.QImage(canvas.data,880,640,2640,G.QImage.Format_RGB888))
+
     def update(self, now, live):
         running = self.process.state() != Q.QProcess.NotRunning
+        if running and live:
+            f = self.lab.f
+            if not self.history or f.t > self.history[-1][0]+.016:
+                w,x,y,z = f.q[38:42]
+                yaw = math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))
+                self.history.append((f.t, f.q[35:37].copy(), yaw))
         connected = self.panel.guest.connected
         ready = live and connected and not self.lab.engine.paused
         if running and not ready:
             self.stop()
         self.cancel.setEnabled(running and not self.stopping)
+        self.record.setEnabled(not running)
         self.apartment.setEnabled(not running and live)
         self.mapper.setEnabled(ready and not running)
-        self.explore.setEnabled(ready and not running and not self.lab.engine.active)
+        self.explore.setEnabled(ready and not running and not self.lab.engine.active and not self.panel.guest.inhibit)
         if self.lab.tabs.currentWidget() is not self.tab or now - self.last_read < .2:
             return
         self.last_read = now
@@ -139,7 +212,11 @@ class Mapping:
             except OSError:
                 return
             if not image.isNull():
-                self.source = image
+                try:
+                    self.source = self.diagnostics(image, running)
+                except (OSError, ValueError, KeyError):
+                    self.legend.setText("Diagnostics unavailable for this map")
+                    self.source = image
                 self.modified = modified
                 self.size = None
                 if not running and not self.exploring:

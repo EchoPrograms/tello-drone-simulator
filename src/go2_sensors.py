@@ -7,43 +7,91 @@ import numpy as np
 import mujoco as mj
 
 
+# Unitree L2 PCL PointType. Inspect fields on input, never assume padding.
+L2 = np.dtype(dict(names=["x","y","z","intensity","ring","time"],
+                   formats=["<f4"]*4+["<u2","<f4"], offsets=[0,4,8,16,20,24], itemsize=32))
+GROUPS = np.array([1, 1, 0, 1, 1, 1], np.uint8)
+MOUNT = np.array([.323, 0., -.085])
+
+
 @lru_cache(maxsize=4)
-def _scan_pattern(count):
-    k = np.arange(count)
-    h = (k + 0.5) / count * 1.10452846 - 0.10452846
-    return k * 2.39996323, h, np.sqrt(1 - h * h)
+def _materials(model):
+    reflect = np.clip(model.geom_rgba[:, :3].mean(axis=1).astype(float), .1, .9)
+    glass = np.zeros(model.ngeom, bool)
+    for i in range(model.ngeom):
+        if model.geom(i).name.endswith("_Window"):
+            reflect[i], glass[i] = .08, True
+    return reflect, glass
+
+
+def pose_at(data):
+    base = data.body("base_link")
+    return data.time, base.xpos.copy(), base.xmat.reshape(3, 3).copy()
+
+
+def sweep(model, data, count=6400, limit=30., previous=None):
+    """Generate an ordered rolling scan. Only sensor returns leave this module."""
+    end, pos, R = pose_at(data)
+    if previous is None or not .01 <= end-previous[0] <= .18:
+        previous = end - .1, pos, R
+    start, old_pos, old_R = previous
+    duration = end-start
+    # Effective 64k points/s from bursts at 128k samples/s. The two
+    # opposing arcs and near-zenith skew follow the public L2 indoor bag.
+    # Integrate only the active half of each mirror cycle. Clipping both
+    # partial cycles prevents a late return from entering the next packet.
+    def active(clock):
+        cycle = clock * 216
+        whole = np.floor(cycle)
+        return whole + min(1., 2*(cycle-whole))
+
+    phase = np.linspace(active(start), active(end), count, endpoint=False)
+    line = np.floor(phase)
+    frac = phase - line
+    t = np.clip((line + .5*frac)/216-start, 0., duration)
+    angle = np.radians(-6+192*frac)
+    theta = 2*np.pi*5.55*(start+t)
+    a = np.cos(angle)
+    b = .026*np.sin(angle)
+    x = a*np.cos(theta)-b*np.sin(theta)
+    y = a*np.sin(theta)+b*np.cos(theta)
+    z = np.sin(angle)*np.sqrt(1-.026**2)
+    local = np.column_stack((x,y,z))
+    rays = np.column_stack(((z+x)*.70710678, -y, (x-z)*.70710678))
+    geom = np.empty(count, np.int32)
+    dist = np.empty(count)
+    rotation = cv2.Rodrigues(old_R.T @ R)[0]
+    for j in range(8):
+        frac = t[(2*j+1)*count//16]/duration
+        basis = old_R @ cv2.Rodrigues(rotation*frac)[0]
+        origin = old_pos + frac*(pos-old_pos) + basis @ MOUNT
+        section = slice(count*j//8, count*(j+1)//8)
+        dirs = rays[section] @ basis.T
+        mj.mj_multiRay(model, data, origin, dirs.ravel(), GROUPS, True,
+                       model.body("base_link").id, geom[section], dist[section],
+                       None, len(dirs), limit)
+    rng = np.random.default_rng(round(end * 1e6))
+    reflect, glass = _materials(model)
+    material = reflect[geom]
+    window = glass[geom]
+    reach = np.minimum(limit, 7.5+23.72*np.sqrt(material))
+    signal = material/(1+.018*dist**2)
+    # A missed glass ray is unknown space. Never invent a wall behind it.
+    valid = ((dist >= .05) & (dist <= reach) &
+             (rng.random(count) > .005 + .75*window + .06*(1-material)))
+    sigma = .005 + .00045*dist[valid] + .005*(1-material[valid])
+    measured = np.round((dist[valid]+rng.normal(size=len(sigma))*sigma)/.0045)*.0045
+    pts = (rays[valid]*measured[:, None]).astype("<f4")
+    packet = np.zeros(len(pts), dtype=L2)
+    packet["x"],packet["y"],packet["z"] = (local[valid]*measured[:,None]).T
+    packet["intensity"] = np.clip(signal[valid]*255+rng.normal(0, 2, len(pts)), 0, 255)
+    packet["ring"] = 1
+    packet["time"] = t[valid]
+    return pts, packet, max(0.,start)
 
 
 def scan(model, data, count=6400, limit=30.0):
-    # Fibonacci disk sampling around a forward/downward inclined scan axis.
-    # Elevation measured from the instrument equator, -6 to +90 degrees.
-    body = data.body("base_link")
-    R = body.xmat.reshape(3, 3)
-    p = body.xpos + R @ [0.323, 0, -0.085]
-    phase, h, r = _scan_pattern(count)
-    a = phase + data.time * 3.1
-    x, y = np.cos(a) * r, np.sin(a) * r
-    rays = np.stack([(h + x) * 0.70710678, y, (x - h) * 0.70710678], axis=1)
-    geom = np.empty(count, np.int32)
-    dist = np.empty(count)
-    mj.mj_multiRay(
-        model,
-        data,
-        p,
-        (rays @ R.T).ravel(),
-        np.array([1, 1, 0, 1, 1, 1], np.uint8),
-        True,
-        body.id,
-        geom,
-        dist,
-        None,
-        count,
-        limit,
-    )
-    valid = (dist >= 0.05) & (dist <= limit)
-    rng = np.random.default_rng(round(data.time * 1e6))
-    measured = dist[valid] + rng.normal(0, 0.01, valid.sum())
-    return (rays[valid] * measured[:, None]).astype("<f4")
+    return sweep(model, data, count, limit)[0]
 
 
 def plan(points, span, width=560, height=420):

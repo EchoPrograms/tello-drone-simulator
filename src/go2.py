@@ -119,6 +119,12 @@ class Go2:
         self.drive = np.zeros(3)
         self.request = np.zeros(3)
         self.started = 0
+        # Strapdown IMU. No framequat, robot position or base velocity.
+        self.attitude = np.array([1., 0., 0., 0.])
+        self.imu_tick = -1
+        self.acc_lp = np.array([0., 0., 9.81])
+        self.noise = np.random.default_rng(534).normal(size=(8192, 36))
+        self.gyro_bias = np.array([.0005, -.0004, .0016])
         self.back = set(
             np.flatnonzero(
                 (model.geom_bodyid == model.body("base_link").id)
@@ -178,13 +184,27 @@ class Go2:
         self._state_dirty = True
         s = self._state
         s.tick = round(data.time * 1000) % (1 << 32)
-        for motor, (q, dq, tau) in zip(s.motor_state, self.encoders):
-            motor.q, motor.dq, motor.tau_est = float(q[0]), float(dq[0]), float(tau[0])
+        noise = self.noise[(s.tick * 173) % len(self.noise)]
+        for i, (motor, (q, dq, tau)) in enumerate(zip(s.motor_state, self.encoders)):
+            motor.q = round((float(q[0]) + .00023*noise[i])*4096)/4096
+            motor.dq = round(float(dq[0]) + .009*noise[12+i], 3)
+            motor.tau_est = round(float(tau[0]), 2)
             motor.mode = 1
         imu = s.imu_state
-        imu.quaternion = self.sensors["imu_quat"].tolist()
-        imu.gyroscope = self.sensors["imu_gyro"].tolist()
-        imu.accelerometer = self.sensors["imu_acc"].tolist()
+        gyro = np.clip(self.sensors["imu_gyro"] + self.gyro_bias + .003*noise[24:27], -34., 34.)
+        acc = np.clip(self.sensors["imu_acc"] + .065*noise[27:30], -156., 156.)
+        if self.imu_tick != s.tick:
+            self.imu_tick = s.tick
+            self.acc_lp += min(1., self.dt/.075)*(acc-self.acc_lp)
+            w, x, y, z = self.attitude
+            gravity = np.array([2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)])
+            # Slow gravity correction. Reject impacts and free fall.
+            norm = np.linalg.norm(self.acc_lp)
+            correction = np.cross(self.acc_lp/norm, gravity)*.32 if 8.6 < norm < 11. else 0.
+            mj.mju_quatIntegrate(self.attitude, gyro+correction, self.dt)
+        imu.quaternion = self.attitude.tolist()
+        imu.gyroscope = gyro.tolist()
+        imu.accelerometer = acc.tolist()
         w, x, y, z = imu.quaternion
         imu.rpy = [
             math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
@@ -192,8 +212,8 @@ class Go2:
             math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
         ]
         s.foot_force = [
-            min(32767, round(float(self.sensors[k + "_load"][0])))
-            for k in ("FR", "FL", "RR", "RL")
+            max(0, min(32767, round(float(self.sensors[k + "_load"][0])*(1+.025*noise[30+i]))))
+            for i, k in enumerate(("FR", "FL", "RR", "RL"))
         ]
 
     def select(self, data, mode, xyz=None):
@@ -225,8 +245,9 @@ class Go2:
             self.drive[i] = current + (limit if delta > limit else
                                        -limit if delta < -limit else delta)
         speed, yaw, lateral = self.drive.tolist()
+        yaw = max(-1., min(1., yaw + .135*lateral + .04*speed))
         lift = min(1, 3 * (abs(speed) + abs(yaw) + abs(lateral)))
-        stride = 0.136 * speed + 0.041 * lift + 0.012 * min(1, max(0, 5 * speed))
+        stride = (0.136 if speed >= 0 else 0.193) * speed + 0.037 * lift + 0.012 * min(1, max(0, 5 * speed))
         elapsed = (state.tick - self.started) / 1000
         hand = (
             motion.handstand(state, elapsed)

@@ -41,7 +41,7 @@ class World:
     def update(self, position, rpy, cloud):
         R = rotation(rpy)
         sensor = position + R @ MOUNT
-        # The simulated utlidar_lidar frame has body-aligned axes.
+        # Input returns have already been rotated into body axes.
         xyz = sensor + cloud @ R.T
         local = cloud + MOUNT
         keep = (np.isfinite(xyz).all(axis=1) &
@@ -105,9 +105,16 @@ class World:
         x1, y1 = min(SIDE, x.max()+6), min(SIDE, y.max()+6)
         img = cv2.resize(img[y0:y1, x0:x1][::-1], None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST)
 
+        self.pixel_origin = np.array([x0,y1-1])*CELL + self.corner
+
         def screen(cells):
             return ((np.asarray(cells) - [x0, y1-1]) * [6, -6] + 3).astype(np.int32)
 
+        if hasattr(self, "odom"):
+            cv2.polylines(img, [screen(self.cell(np.array(self.odom)))], False, (165,65,145), 2, cv2.LINE_AA)
+            for a,b in self.closures:
+                cv2.circle(img, tuple(screen(self.cell(b))), 8, (38,115,32), 2)
+            cv2.circle(img, tuple(screen(self.track[-1])), round(6*self.sigma/CELL), (165,65,145), 1)
         cv2.polylines(img, [screen(self.track)], False, (150, 105, 12), 2, cv2.LINE_AA)
         if path:
             cv2.polylines(img, [screen(path)], False, (58, 125, 210), 2, cv2.LINE_AA)
@@ -125,6 +132,14 @@ class World:
         tmp = folder / f".{os.getpid()}.png"
         if not cv2.imwrite(str(tmp), self.draw(path)):
             raise IOError("Cannot write map")
+        if hasattr(self, "raw"):
+            # Outbound diagnostic data only. All coordinates are estimates.
+            packet = tmp.with_suffix(".npz")
+            np.savez(packet, stamp=self.stamp, first=self.first, pos=self.pos,
+                     yaw=self.yaw, origin=self.pixel_origin, scale=6/CELL,
+                     raw=self.raw.astype("f"), registered=self.corrected.astype("f"),
+                     features=self.features.astype("f"))
+            packet.replace(folder / "diagnostics.npz")
         tmp.replace(folder / "map.png")
         if full:
             free, occupied = self.layers()
@@ -136,7 +151,11 @@ class World:
             tmp = folder / f".{os.getpid()}.npz"
             np.savez_compressed(tmp, occupancy=grid, cell_m=CELL, origin_xy=self.corner,
                                 points_xyz=points, path_xy=self.corner + np.array(self.track)*CELL,
-                                scans=self.scans)
+                                scans=self.scans, leg_xy=np.asarray(getattr(self, "odom", [])),
+                                loops=np.asarray(getattr(self, "closures", [])),
+                                drift_allowance_m=getattr(self, "sigma", np.nan),
+                                registered_xyz=getattr(self, "corrected", []),
+                                features_xyz=getattr(self, "features", []))
             tmp.replace(folder / "world.npz")
 
 

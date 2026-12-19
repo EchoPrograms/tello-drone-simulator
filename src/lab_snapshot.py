@@ -13,7 +13,7 @@ def groups(s):
     # mj_step leaves the last force/kinematics sample at the start of the step.
     # Preserve that exact sample for the next IMU and range measurement.
     if s.dog:
-        yield "go2", s.dog, ["mode", "drive", "started", "request"]
+        yield "go2", s.dog, ["mode", "drive", "started", "request", "attitude", "imu_tick", "acc_lp"]
         yield "go2_sensors", s.data, ["sensordata"]
     yield (
         "derived",
@@ -165,6 +165,8 @@ def restore(s, path):
                 value = np.zeros(5)
             elif (name, key) == ("damage", "contacts_now") and key not in r[name]:
                 value = set()
+            elif name == "go2" and key in ("attitude", "imu_tick", "acc_lp") and key not in r[name]:
+                continue
             elif name=="go2" and key in ("started","request") and key not in r[name]:
                 value = 0 if key=="started" else np.zeros(3)
             elif key not in r[name]:
