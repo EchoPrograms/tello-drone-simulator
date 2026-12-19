@@ -378,7 +378,7 @@ class Window:
             line(number,f"{number}   {label}",name,self.selected==name and self.running_item==item)
         line(24,f"Pos   {self.position_mode.title()}  [F3]","position")
         line(25,"Ghosts   [G]","ghosts",self.ghosts)
-        line(26,"Collision demo   [K]","collision-demo",self.selected=="collision-demo")
+        line(26,"Crash test   [K]","collision-demo",self.selected=="collision-demo")
         line(27,"Settings   [F2]","settings")
         if not self.manual:
             line(22,"Vision   [V]","vision",self.vision_debug)

@@ -1,8 +1,9 @@
-"""Local MuJoCo propeller strike approximation and two-aircraft demonstration."""
+"""Local MuJoCo propeller strike approximation and five-aircraft crash test."""
 
 import mujoco as mj
 import numpy as np
 import lab_kernels
+from tello_dynamics import RESERVE
 
 
 class RotorDamage:
@@ -205,30 +206,75 @@ class RotorDamage:
         power[self.failed] = 0
 
 
+RACE = "Crash test / random flight"
+MAX_SPEED = 8.0
+
+
+def steer(sim, i, point):
+    """Full stick toward a mat waypoint, using onboard estimates for turn lead."""
+    delta = point - sim.air.position[i,:2]
+    velocity = sim.air.velocity[i,:2]
+    # Account for braking distance at the manual controller's acceleration
+    # limit and motor lag. No geofence or correction from physical position.
+    aim = delta - velocity * (.09 + np.linalg.norm(velocity) / (2 * 5.7))
+    sim.stick_xy[i] = MAX_SPEED * aim / max(np.linalg.norm(aim), 1e-6)
+    sim.stick_limit[i] = 5.7
+    sim.stick_until[i] = sim.data.time + .15
+
+
 def demo(sim):
-    """Cross two offset paths at hover height. No imposed rotation or forced damage."""
-    pair = [0, 2]
-    if not sim.radio.link[pair].all() or sim.radio.descending[pair].any():
-        raise ValueError("Collision demo requires connected drones 1 and 3")
-    sim.phase = "Collision demo / takeoff"
+    """Continue past crashes until the operator intervenes."""
     sim.pad = True
-    sim.speed[pair] = .65
-    for i in pair:
-        if not sim.flying[i]:
-            sim.net.submit(i,"takeoff")
-    sim.wait_network()
-    sim.yaw_goal[pair] = [0, np.pi]
-    sim.phase = "Collision demo / staging"
-    for i, sign in zip(pair, (1,-1)):
-        sim.net.submit(i,"go",-55*sign,4*sign,105 if i==0 else 107,65)
-    sim.wait_network()
-    sim.sleep(.65)
-    sim.phase = "Collision demo / crossing"
-    for direction in (1, -1, 1):
-        for i, sign in zip(pair, (1,-1)):
-            sim.net.submit(i,"go",55*direction*sign,4*sign,105 if i==0 else 107,95)
-        for _ in range(120):
-            sim.sleep(0.02)
-            if sim.damage.damaged.any():
-                sim.sleep(2)
-                return
+    sim.fleet(5)
+    sim.start_keepalive()
+    previous = sim.external_control
+    sim.external_control = True  # Stay live even when the last aircraft lands.
+    try:
+        sim.phase = "Crash test / takeoff"
+        for i in range(5):
+            if not sim.flying[i] and sim.radio.link[i] and not sim.radio.descending[i]:
+                sim.net.submit(i, "takeoff")
+        sim.wait_network()
+        sim.target[sim.flying & ~sim.radio.descending,2] = sim.launch_height
+        sim.phase = RACE
+        fly_random_legs(sim)
+    finally:
+        sim.external_control = previous
+        sim.phase = "Crash test / stopping"
+        sim.stick_until.fill(0.)
+        for i in range(5):
+            sim.net.cancel(i)
+
+
+def fly_random_legs(sim):
+    # Keep random route selection separate from the plant's noise stream.
+    rng = np.random.default_rng([sim.scenario_seed, sim.ticks])
+    goals = np.zeros((5,2))
+    expires = np.zeros(5)
+    retry = np.full(5, sim.data.time + 2.)
+    while True:
+        now = sim.data.time
+        for i in range(5):
+            if sim.radio.descending[i]:
+                continue
+            if not sim.flying[i]:
+                if (now >= retry[i] and sim.radio.link[i] and sim.air.charge[i] > RESERVE
+                        and sim.radio.reason[i] in ("", "excessive tilt or rotation")
+                        and not sim.net.active[i] and not sim.net.queues[i]):
+                    sim.net.submit(i, "takeoff")
+                    retry[i] = now + 2.
+                continue
+            retry[i] = now + 2.
+            if sim.net.active[i] or not sim.radio.link[i]:
+                continue
+            pos = sim.air.position[i,:2]
+            if now >= expires[i] or np.linalg.norm(goals[i]-pos) < .22:
+                # Avoid tiny legs. Redraw independently on arrival or a miss.
+                for _ in range(12):
+                    goals[i] = rng.uniform(-1.3, 1.3, 2)
+                    if np.linalg.norm(goals[i]-pos) >= 1.:
+                        break
+                expires[i] = now + 2.
+                sim.net.log(i, "crash test goal", detail=(*goals[i].round(3).tolist(), MAX_SPEED))
+            sim.net.send(i, "race", goals[i].tolist())
+        sim.sleep(.04)

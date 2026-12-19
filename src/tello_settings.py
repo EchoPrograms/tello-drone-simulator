@@ -44,6 +44,17 @@ def defaults(names):
     )
 
 
+def lab_routines(data):
+    """Upgrade old Lab layouts once. Respect later removals and custom labels."""
+    validate(data)
+    if not data.get("crash_test_added"):
+        items = data["scripts"]
+        if not any(item["file"] == DEMO for item in items):
+            items.insert(6, preset("collision-demo"))
+        data["crash_test_added"] = True
+    return data
+
+
 def validate(data):
     if (
         not isinstance(data, dict)
@@ -292,7 +303,7 @@ def edit(names, control, navigation=None):
                 "main.py": "Example   --formation column --preflight --staggered-takeoff\nOptional   --control centralized --scatter-first    |    Echelon supports --fleet-size 2",
                 "hover_test.py": "Example   --ip 192.168.0.102   (simulated aircraft 2)",
                 "movement_test.py": "This script takes no arguments.",
-                DEMO: "Two simulated aircraft cross paths. No arguments.",
+                DEMO: "Five simulated drones fly at full speed toward random mat points until stopped.",
                 FILES[-1]: "Built-in simulator diagnostic. No arguments.",
             }.get(file, "Standalone Python file in the offline flight environment.")
         )

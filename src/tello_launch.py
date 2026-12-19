@@ -22,7 +22,7 @@ def preset(name):
     if name in ("hover_test", "movement_test"):
         return dict(label=name + ".py", file=name + ".py", args="")
     if name == "collision-demo":
-        return dict(label="Collision demo", file=DEMO, args="")
+        return dict(label="Crash test", file=DEMO, args="")
     if name == "hover-check":
         return dict(label="Hover-check", file=FILES[-1], args="")
     raise ValueError(f"Unknown flight {name}")

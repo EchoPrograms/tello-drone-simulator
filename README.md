@@ -418,14 +418,23 @@ a private network namespace and a read-only checkout. Windows has no OS sandbox.
 transport, device discovery, packet capture or physical aircraft are involved.
 The Go2 dashboard and its ROS graph are independent of this lab.
 
-## Rotor strikes and collision demo
+## Continuous crash test
 
-Press **K** or click **Collision demo**. For the standard starting positions
-use R first. In a fresh session only drones 1 and 3 take off. They cross on
-offset paths at 1.05 m, reversing for up to three passes if they miss.
-Use Space to pause or F to follow a drone. K runs only in the simulator.
-The local routine lives in `tello_collision.py`. You can also select
-Simulator collision demo in F2 or use `./tello-sim collision-demo --headless`.
+Select **Crash test (K)** under Routines and click Run, or press **K**.
+All five drones take off and independently chase random points over the mat
+at the same altitude. They request full horizontal speed (8 m/s). Acceleration,
+turns, radio delay and tracking error affect actual speeds and paths. The
+mat sets the target area. Drones can overshoot its edges.
+
+The test ignores the cycle count and continues after collisions. After a
+tumble, the routine retries takeoff after two simulated seconds, even if
+an arm is missing. Damage and debris persist. A depleted battery, lost
+link or emergency motor cut can keep a drone on the ground. The routine
+stays active even when all drones are down.
+
+Use **Space** to pause, **Land** to stop, or **R** to reset and repair.
+The local routine lives in `tello_collision.py`. In headless mode use
+`./tello-sim collision-demo --headless` and press Ctrl+C to stop.
 
 The same contact logic applies to other flights. Each physics step checks
 solver impulses between an active rotor disk and another aircraft. Weak

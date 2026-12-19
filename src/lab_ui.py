@@ -179,7 +179,7 @@ class Lab(W.QMainWindow):
         self.prefs = (
             json.loads(self.ui_path.read_text()) if self.ui_path.exists() else {}
         )
-        self.scripts = layout.load(names)
+        self.scripts = layout.lab_routines(layout.load(names))
         self.src = study.revision()
         theme(self.prefs.get("light", False))
         self.status = title("Initializing")
@@ -534,7 +534,23 @@ class Lab(W.QMainWindow):
         key = self.actions[action].shortcut().toString(G.QKeySequence.NativeText)
         return f"{label} ({key})" if key else label
 
+    def crash_label(self):
+        for i, item in enumerate(self.scripts["scripts"]):
+            if item["file"] == layout.DEMO:
+                row = self.routines.item(i)
+                row.setText(self.shortcut_label("Collision demo", item["label"]))
+                row.setToolTip("Five drones fly to random mat points at full speed until stopped.")
+
+    def crash_test(self):
+        for i, item in enumerate(self.scripts["scripts"]):
+            if item["file"] == layout.DEMO:
+                self.routines.setCurrentRow(i)
+                self.launch()
+                return
+        self.start(preset("collision-demo"))
+
     def refresh_shortcuts(self):
+        self.crash_label()
         for widget, action, label in self.shortcut_widgets:
             widget.setText(self.shortcut_label(action, label))
         for widget, key, names in (
@@ -599,7 +615,7 @@ class Lab(W.QMainWindow):
                 ("Reset", "R", self.reset),
                 ("Manual", "M", self.manual),
                 ("Lift or land", "T", lambda: e.post("toggle", e.index)),
-                ("Collision demo", "K", lambda: self.start(preset("collision-demo"))),
+                ("Collision demo", "K", self.crash_test),
                 ("Toggle leader monitor", "F6", lambda: e.post("monitor")),
             ],
             "Environment": [
@@ -789,12 +805,14 @@ class Lab(W.QMainWindow):
 
     def layout_update(self, data, index=-1):
         try:
+            layout.lab_routines(data)
             layout.save(layout.CONFIG, data)
         except (ValueError, OSError) as ex:
             return error(ex)
         self.routines.clear()
         self.scripts = data
         self.routines.addItems([item["label"] for item in data["scripts"]])
+        self.crash_label()
         self.mode.setCurrentText(data["control"])
         self.routines.setCurrentRow(index)
 
@@ -848,6 +866,7 @@ class Lab(W.QMainWindow):
                 return error(ex)
             self.scripts = data
             self.routines.addItem(item["label"])
+            self.crash_label()
 
     def remove(self):
         i = self.routines.currentRow()

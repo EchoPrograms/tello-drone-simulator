@@ -11,6 +11,18 @@ from tello_sim import Finished, SimFlight
 
 
 class FlightPresets(unittest.TestCase):
+    def test_crash_test_layout_upgrade(self):
+        original = settings.defaults(["arrow", "column"])
+        for _ in range(2):
+            settings.lab_routines(original)
+        items = original["scripts"]
+        self.assertEqual(len(items), 3)
+        self.assertEqual(launcher.resolve(items[-1], "centralized")[0], "collision-demo")
+        items.pop()
+        self.assertEqual(len(settings.lab_routines(original)["scripts"]), 2)
+        existing = settings.defaults(["collision-demo"])
+        self.assertEqual(len(settings.lab_routines(existing)["scripts"]), 1)
+
     def test_override_controller(self):
         a = launcher.preset("column")
         b = dict(a, args="--formation column --control decentralized")

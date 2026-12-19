@@ -200,6 +200,7 @@ class SimFlight:
         self.fractional_ticks = 0.
         self.power=np.zeros((5,4))
         self.closest = np.inf
+        self.scenario_seed = args.seed
         self.rng = np.random.default_rng(args.seed)
         self.pairs = np.triu_indices(5,1)
         self.landing = False
@@ -607,7 +608,9 @@ class SimFlight:
                 self.incomplete=True;raise Finished
             if self.fall_until is not None and self.data.time >= self.fall_until:
                 self.fall_until = None
-                if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
+                if (not self.flying.any() and not self.landing
+                        and self.phase != tello_collision.RACE
+                        and not getattr(self.viewer, "manual", False)):
                     raise Finished
             if self.viewer and self.ticks%(2*self.stride)==0:
                 self.viewer.sync()
