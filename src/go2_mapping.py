@@ -1,7 +1,10 @@
 """Launch fixed SDK2 guest examples over SSH and display their map artifact."""
 
 from collections import deque
+import fcntl
 import math
+import tempfile
+from pathlib import Path
 import numpy as np
 import cv2
 from PySide6 import QtCore as Q
@@ -9,6 +12,30 @@ from PySide6 import QtCore as Q
 from lab_dialogs import button
 from lab_style import W, G, toolbar
 from tello_paths import RUNS
+
+
+OUTPUTS = ("world.npz", "diagnostics.npz", "map.png")
+
+
+def archive_map(folder):
+    """Use the guest mapper's advisory lock, including for shell-launched runs."""
+    with (folder.parent / ".go2-mapping.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        files = [folder / name for name in OUTPUTS if (folder / name).is_file()]
+        if not files:
+            return None
+        archive = Path(tempfile.mkdtemp(prefix="cleared-", dir=folder))
+        moved = []
+        try:
+            for path in files:
+                path.rename(archive / path.name)
+                moved.append(path)
+        except OSError:
+            for path in reversed(moved):
+                (archive / path.name).rename(path)
+            archive.rmdir()
+            raise
+        return archive
 
 
 class Mapping:
@@ -25,7 +52,7 @@ class Mapping:
         self.last_read = 0.
         self.modified = None
         self.path = RUNS / "robot/home/world-map/map.png"
-        self.preview = W.QLabel("Start the Ubuntu host in Go2, then choose Map or Explore.")
+        self.preview = W.QLabel("No map yet")
         self.preview.setAlignment(Q.Qt.AlignCenter)
         self.preview.setMinimumSize(90, 60)
         self.preview.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
@@ -49,8 +76,11 @@ class Mapping:
         self.legend.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
         self.cancel = button("Stop", self.stop)
         self.cancel.setEnabled(False)
+        self.clear = button("Clear map", self.clear_map)
+        self.clear.setToolTip("Archive the current map in ~/world-map/cleared-… and keep recorded scans")
+        self.clear.setEnabled(False)
         self.tab = column(
-            toolbar(self.apartment, None, self.mapper, self.explore, self.cancel,
+            toolbar(self.apartment, None, self.mapper, self.explore, self.cancel, self.clear,
                     None, self.record, None, self.view),
             self.preview,
             self.status,
@@ -60,6 +90,35 @@ class Mapping:
         self.lab.tabs.addTab(self.tab, "Mapping")
         self.source = None
         self.size = None
+
+    def reset_preview(self):
+        self.source = self.size = self.modified = None
+        self.history.clear()
+        self.preview.setText("No map yet")
+        self.preview.setToolTip("")
+        self.legend.clear()
+        self.status.clear()
+        self.status.setToolTip("")
+
+    def clear_map(self):
+        if self.process.state() != Q.QProcess.NotRunning:
+            return
+        try:
+            archive = archive_map(self.path.parent)
+        except BlockingIOError:
+            W.QMessageBox.information(self.lab, "Mapping active",
+                                      "Stop the mapping program in the Go2 terminal first.")
+            return
+        except OSError as exc:
+            W.QMessageBox.warning(self.lab, "Could not clear map", str(exc))
+            return
+        self.reset_preview()
+        self.clear.setEnabled(False)
+        self.view.setCurrentIndex(0)
+        self.view.setEnabled(False)
+        self.last_read = 0.
+        if archive:
+            self.lab.engine.messages.append(f"Mapping / Previous map archived in {archive}")
 
     def load_room(self):
         import lab_config
@@ -80,9 +139,9 @@ class Mapping:
         self.panel.laser.setChecked(True)
         self.exploring = explore
         self.stopping = False
-        self.history.clear()
+        self.reset_preview()
+        self.clear.setEnabled(False)
         self.modified = self.mtime()
-        self.source = None
         self.preview.setText("Waiting for the first scan…")
         self.status.setText("Connecting to the Ubuntu guest…")
         script = "explore" if explore else "map_rooms"
@@ -199,12 +258,17 @@ class Mapping:
         if self.lab.tabs.currentWidget() is not self.tab or now - self.last_read < .2:
             return
         self.last_read = now
+        modified = self.mtime()
+        self.clear.setEnabled(not running and (modified is not None or any(
+            self.path.with_name(name).is_file() for name in OUTPUTS[:-1])))
+        self.view.setEnabled(modified is not None)
+        if not running and modified is None and self.source is not None:
+            self.reset_preview()
         if not running:
             if not connected:
                 self.status.setText("Start host in Go2 to enable mapping")
-            elif self.status.text() in ("Offline", "Start host in Go2 to enable mapping"):
+            elif self.status.text() in ("", "Offline", "Start host in Go2 to enable mapping"):
                 self.status.setText("Map while driving manually, or select Explore for autonomous motion.")
-        modified = self.mtime()
         if modified and modified != self.modified:
             image = G.QPixmap()
             try:

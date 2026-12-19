@@ -8,7 +8,7 @@ Run `./go2-lab` in the Go2 checkout. Docker runs the Ubuntu 22.04 x86-64 guest l
 2. Open **Mapping → Load apartment**. This replaces the room layout and resets the simulation. Two side halls connect the six furnished rooms. Exterior recesses separate the wings. The 14 × 10 m dimensions describe the enclosing bounds. In saved layouts, each `footprint` section lists west, south, east and north coordinates in metres. Adjacent sections share an open edge unless a partition spans it. Older layouts without sections retain their original rectangular boundary. Wait for the feet to settle.
 3. Enable **Record scans**. Select **Map** for a passive survey or **Explore** for a timed autonomous run. The first valid sample defines local XY and heading. The map has no initial alignment to the apartment.
 4. For manual surveying, select **Drive Go2** (Ctrl+M) after **Map**. Use ↑/↓ to walk, ←/→ to turn and A/D to strafe. Shift scales commands to 45%. Release to stand. End returns control to scripts. **Go2 → Stop motion** latches a Stand request, cancels UI exploration and blocks new motion commands. Release it deliberately. This software control cannot guarantee a safe physical stop.
-5. **Stop** ends the current UI mapping process. It writes `~/world-map/map.png` and `world.npz`. Copy those files before starting another run. Recorded input folders have unique names.
+5. **Stop** ends the current UI mapping process. It writes `~/world-map/map.png` and `world.npz`. Choose **Clear map** before starting another run to archive the current model, preview and diagnostics in a unique `~/world-map/cleared-*` folder. This also works with the host offline. Recorded scans stay in place. Stop any active mapping program first.
 
 ## What the robot knows
 
