@@ -44,6 +44,20 @@ for os in "${targets[@]}"; do
   mkdir -p "$dest"/{src,assets,docs/media}
   cp docs/media/* "$dest/docs/media/"
   cp src/*.py "$dest/src/"
+  # Compile against each target's own CPython and NumPy headers.
+  # Keep strict operation ordering for comparisons with the NumPy path.
+  flags=(-std=c11 -O3 -shared -ffp-contract=off -fno-math-errno -fno-trapping-math)
+  if [[ $os == linux ]] && command -v cc >/dev/null; then
+    cc "${flags[@]}" -fPIC -I"$dest/runtime/include/python3.10" \
+      -I"$dest/runtime/lib/python3.10/site-packages/numpy/_core/include" \
+      src/lab_kernels.c -lm -o "$dest/src/_tello_kernels.so"
+  elif [[ $os == windows ]] && command -v zig >/dev/null; then
+    zig cc -target x86_64-windows-gnu "${flags[@]}" -s -I"$dest/runtime/include" \
+      -I"$dest/runtime/Lib/site-packages/numpy/_core/include" \
+      src/lab_kernels.c "$dest/runtime/libs/python310.lib" -o "$dest/src/_tello_kernels.pyd"
+  else
+    echo "$os: using portable NumPy kernels (install cc for Linux or Zig for Windows)"
+  fi
   cp assets/tello-pad.png "$dest/assets/"
   cp README.md BUILD.md requirements.txt "$dest/"
   if [[ $os == linux ]]; then

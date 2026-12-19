@@ -95,6 +95,10 @@ def scene(starts,c=None):
             """)
             motors.append(f'<motor site="{name}" gear="0 0 1 0 0 {spin}" ctrlrange="0 .42"/>')
         bodies.append("</body>")
+    floor_extent = "4 4 .1"
+    if c and c.get("room") == "Furnished apartment":
+        w, d, _ = c["dimensions"]
+        floor_extent = f"{w/2} {d/2} .1"
     return mj.MjModel.from_xml_string(f"""
     <mujoco model="Tello EDU formation lab">
       <option timestep="{1/c['physics_hz'] if c else .002}"/>
@@ -115,7 +119,7 @@ def scene(starts,c=None):
         <light name="ceiling" pos="-.45 .4 3.2" dir=".12 -.1 -1" cutoff="54" exponent="1" attenuation="1 0 .015" castshadow="true"/>
         <light name="daylight" pos="3 1.5 3" dir="-1 -.38 -1" directional="true" castshadow="true"/>
         <light pos="1 0 0" dir="-.5 0 1" directional="true" castshadow="false" diffuse=".46 .45 .43" specular=".12 .12 .12"/>
-        <geom group="3" type="plane" size="4 4 .1" {base}/>
+        <geom group="3" type="plane" size="{floor_extent}" {base}/>
         <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .01" pos="0 0 -.009" rgba=".06 .06 .06 1"/>
         <geom group="3" name="pad_surface" type="mesh" mesh="artwork" pos="0 0 .002" material="Original" contype="0" conaffinity="0"/>
         {lab_config.geometry(c)}
@@ -418,8 +422,11 @@ class SimFlight:
             touched=set()
             for contact in self.data.contact:
                 if self.floor_ids.intersection(contact.geom):
-                    i = int(max(self.model.geom_bodyid[contact.geom])) - 1
-                    if i >= 0 and fw.descending[i]:
+                    support,other = contact.geom
+                    if support not in self.floor_ids:
+                        support,other = other,support
+                    i = int(self.model.geom_bodyid[other]) - 1
+                    if 0 <= i < 5 and fw.descending[i]:
                         # A vertical face scraping a guard cannot support a landing.
                         normal_z = contact.frame[2] if contact.geom[0] in self.floor_ids else -contact.frame[2]
                         if contact.efc_address < 0 or normal_z < .7:
@@ -453,6 +460,26 @@ class SimFlight:
             self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation,gyro)
+        if not self.flying.any():
+            # Disarmed motors receive zero demand. Residual shaft load,
+            # battery sag, startup noise and contact damage still evolve.
+            if self.hw:
+                self.hw.trim.fill(0)
+            demand = None
+        else:
+            demand = self.motor_demand(gyro)
+        shaft_load = (self.hw.rpm/self.hw.base_rpm)**2 if self.hw else None
+        self.power = self.air.motors(demand, self.data.ctrl[:20], shaft_load)
+        self.power[~self.flying] = 0
+        self.damage.apply(self.power,self.data.time)
+        self.data.xfrc_applied[1:6,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl[:20])
+        if self.hw:
+            self.data.xfrc_applied[1:6,3:] = self.air.wake_torque
+            self.hw.effects(rotation)
+        minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
+        self.closest = min(self.closest,minimum)
+
+    def motor_demand(self, gyro):
         error_xyz=self.target-self.air.position
         request=error_xyz*1.65
         if self.hw:
@@ -483,17 +510,7 @@ class SimFlight:
             fade = np.clip((6 - beam[near]) / 5, 0., 1.)
             thrust[near] *= 1 - .29 * fade
             self.hw.trim[near] *= 1 - .5 * fade
-        demand = np.column_stack((thrust,torque)) @ MIX.T
-        shaft_load = (self.hw.rpm/self.hw.base_rpm)**2 if self.hw else None
-        self.power = self.air.motors(demand, self.data.ctrl, shaft_load)
-        self.power[~self.flying] = 0
-        self.damage.apply(self.power,self.data.time)
-        self.data.xfrc_applied[1:,:3] = self.air.forces(self.xyz,self.rates,rotation,self.data.ctrl)
-        if self.hw:
-            self.data.xfrc_applied[1:,3:] = self.air.wake_torque
-            self.hw.effects(rotation)
-        minimum = np.linalg.norm(self.xyz[self.pairs[0]]-self.xyz[self.pairs[1]],axis=1).min()
-        self.closest = min(self.closest,minimum)
+        return np.column_stack((thrust,torque)) @ MIX.T
 
     def sleep(self, seconds):
         if seconds < 0 or not np.isfinite(seconds):

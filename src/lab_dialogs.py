@@ -214,6 +214,9 @@ class Plan(W.QWidget):
         p.fillRect(Q.QRectF(-1.5, -1.5, 3, 3), G.QColor("#244352"))
         for i, o in enumerate(self.data["objects"]):
             a, b, _ = o["size"]
+            if o["kind"] == "Wall" and o["z"] > 2 and i != self.selected:
+                p.drawRect(Q.QRectF(o["x"] - a/2, o["y"] - b/2, a, b))
+                continue
             p.fillRect(
                 Q.QRectF(o["x"] - a / 2, o["y"] - b / 2, a, b),
                 G.QColor("#51debf" if i == self.selected else "#af925b"),

@@ -161,7 +161,7 @@ class Camera:
     def record(self, now, positions, rotations):
         self.history.appendleft((now, positions, rotations.reshape(-1, 3, 3)))
 
-    def capture(self, i, mat, shades):
+    def capture(self, i, mat, shades, noise_job=None):
         now, positions, rotations = self.history[0]
         position = positions[i]
         view = self.K @ (rotations[i] * [1, -1, -1]).T
@@ -177,20 +177,25 @@ class Camera:
         shutter = min(self.options["shutter_ms"] * 0.001, dt)
         steps = 1 if shutter == 0 else min(5, 1 + math.ceil(shutter / 0.01))
         image = np.zeros((SIZE[1], SIZE[0]), np.float32)
+        # Adjacent shutter samples often use the same two poses. Reuse
+        # their projections, but interpolate and render every sample.
+        projections = {}
+
+        def projection(j):
+            if j not in projections:
+                _, p, r = self.history[j]
+                axes = view if j == 0 else self.K @ (r[i] * [1, -1, -1]).T
+                plane = np.eye(3)
+                plane[:, 2] = (-p[i, 0], -p[i, 1], FLOOR - p[i, 2])
+                projections[j] = axes @ plane
+            return projections[j]
+
         for age in np.linspace(0, shutter, steps):
             offset = min(age / 0.01, len(self.history) - 1)
             j = int(offset)
-
-            def projection(sample):
-                _, p, r = sample
-                axes = self.K @ (r[i] * [1, -1, -1]).T
-                return axes @ np.column_stack(
-                    (np.eye(3)[:, :2], np.array([0, 0, FLOOR]) - p[i])
-                )
-
-            H = projection(self.history[j])
-            if j + 1 < len(self.history):
-                H += (offset - j) * (projection(self.history[j + 1]) - H)
+            H = projection(j)
+            if offset > j:
+                H = H + (offset - j) * (projection(j + 1) - H)
             sample = cv.warpPerspective(
                 self.lit[mat], H @ self.to_plane, SIZE, borderValue=30
             )
@@ -218,7 +223,8 @@ class Camera:
             desired = np.clip(76 / max(1, float(image.mean())), 0.4, 3.0)
             self.gain[i] += (desired - self.gain[i]) * (1 - math.exp(-dt / 0.35))
         self.exposure[i] = self.gain[i] * self.options["exposure"] / 100
-        noise = self.rng.standard_normal(image.shape, dtype=np.float32)
+        noise = (noise_job.result() if noise_job is not None else
+                 self.rng.standard_normal(image.shape, dtype=np.float32))
         return cv.add(
             image * self.exposure[i],
             noise * 3 * math.sqrt(self.exposure[i]),

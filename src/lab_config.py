@@ -7,6 +7,7 @@ import numpy as np
 
 ROOMS = {
     "Laboratory": [7, 7, 3.4],
+    "Furnished apartment": [12, 6, 2.8],
     "Classroom": [8, 9, 3.4],
     "Gymnasium": [24, 16, 8],
     "Office": [6, 7, 3],
@@ -19,6 +20,9 @@ OBJECTS = {
     "Wall": [2, 0.1, 2],
     "Table": [1.2, 0.7, 0.76],
     "Chair": [0.42, 0.45, 0.46],
+    "Sofa": [2, .85, .42],
+    "Bed": [1.6, 2.1, .48],
+    "Cabinet": [1.4, .46, 1.45],
     "Window": [0.06, 1.5, 1.2],
     "Light": [0.5, 0.3, 0.04],
     "Obstacle": [0.5, 0.5, 1],
@@ -28,7 +32,37 @@ OBJECTS = {
 }
 
 
+def apartment():
+    """West bedroom, central lounge and east study. Dimensions in metres."""
+    items = []
+
+    def put(kind, x, y, z=0, size=None):
+        items.append(dict(kind=kind, x=x, y=y, z=z, size=list(size or OBJECTS[kind])))
+
+    for x in (-2, 2):
+        # Two 2 m openings, with solid lintels above the walking route.
+        put("Wall", x, -1.25, size=(.12, 3.5, 2.8))
+        put("Wall", x, 2.75, size=(.12, .50, 2.8))
+        put("Wall", x, 1.5, 2.15, (.12, 2, .65))
+    put("Bed", -4.88, -1.58)
+    put("Cabinet", -3, -2.67)
+    put("Table", -3.63, -2.02, size=(.55, .55, .5))
+    put("Sofa", 0, -2.39, size=(2.28, .94, .43))
+    put("Cabinet", .85, 2.72, size=(1.66, .42, .68))
+    put("Table", 4.72, -2.13, size=(1.9, .86, .76))
+    put("Chair", 4.56, -1.32)
+    put("Cabinet", 2.66, -2.52, size=(.88, .62, 1.62))
+    put("Cabinet", 4.95, 2.65, size=(1.6, .5, 1.1))
+    for side in (-1, 1):
+        put("Window", side * 5.95, 1.4, .87, (.035, 2, 1.35))
+        put("Light", side * 4, 0, 2.68, (.86, .42, .055))
+    return items
+
+
 def room(name):
+    if name == "Furnished apartment":
+        return dict(room=name, dimensions=ROOMS[name].copy(), objects=apartment())
+
     objects = []
     kinds = {
         "Classroom": ["Table", "Chair"],
@@ -225,6 +259,24 @@ def obstacles(c):
         x, y, z = (o[k] for k in "xyz")
         a, b, t = o["size"]
         k = o["kind"]
+        if k == "Sofa":
+            add("Cushion", [x, y - .42*b, z + .88*t], [a, .16*b, 1.76*t])
+            for sign in (-1, 1):
+                add("Cushion", [x + sign*.46*a, y + .08*b, z + .72*t],
+                    [.08*a, .84*b, 1.44*t])
+            a, b, y = .84*a, .84*b, y + .08*b
+        elif k == "Bed":
+            add("Duvet", [x, y + .12*b, z + 1.08*t], [a, .76*b, .16*t])
+            for sign in (-1, 1):
+                add("Pillow", [x + sign*.23*a, y - .36*b, z + 1.09*t],
+                    [.40*a, .17*b, .18*t])
+        elif k == "Cabinet":
+            for sign in (-1, 1):
+                front = -1 if y > 0 else 1
+                add("Door", [x + sign*.25*a, y + front*.52*b, z + .52*t],
+                    [.48*a, .04*b, .93*t])
+                add("Handle", [x + sign*.06*a, y + front*.56*b, z + .60*t],
+                    [.024, .04*b, .16*t])
         if k in ("Table", "Chair"):
             for i in [-1, 1]:
                 for j in [-1, 1]:
@@ -260,9 +312,17 @@ def geometry(c):
             else 'rgba="'
             + {
                 "Light": "1 1 .8 1",
+                "Sofa": ".23 .46 .45 1",
+                "Cushion": ".16 .33 .34 1",
+                "Bed": ".43 .31 .22 1",
+                "Pillow": ".9 .87 .79 1",
+                "Duvet": ".42 .55 .68 1",
+                "Cabinet": ".38 .26 .18 1",
+                "Door": ".68 .52 .35 1",
+                "Handle": ".2 .21 .22 1",
                 "Window": ".4 .8 .96 .4",
-                "Wall": ".3 .39 .49 .22",
-                "Ceiling": ".3 .4 .5 .06",
+                "Wall": ".76 .73 .69 1" if c.get("room") == "Furnished apartment" else ".3 .39 .49 .22",
+                "Ceiling": ".84 .84 .82 1" if c.get("room") == "Furnished apartment" else ".3 .4 .5 .06",
                 "Fan": ".16 .24 .3 1",
                 "Platform": ".28 .55 .6 1",
             }.get(k, ".56 .42 .28 1")

@@ -2,6 +2,7 @@
 
 import json, sys, time, traceback, copy
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cv2 as cv
 import numpy as np
@@ -20,11 +21,13 @@ from lab_dialogs import (
     script,
 )
 import lab_config as config
+import lab_render_jobs as rendering
 import lab_study as study
 import lab_interfaces as interfaces
 import lab_view as view
 from tello_debug import render_frame
 from lab_engine import Engine
+from lab_pacing import FramePacer
 from lab_playback import Playback
 from tello_paths import RUNS, ROOT, repository
 import tello_settings as layout
@@ -74,7 +77,19 @@ class Image(W.QLabel):
         self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
         self.setStyleSheet("background:#09121b;color:#bfd7e4")
 
+    _source = None
+
     def show_rgb(self, img):
+        # Only detached, read-only preview buffers can be reused. Camera
+        # producers are allowed to overwrite their buffers on every frame.
+        if not img.flags.writeable:
+            if (self._source is img and self._size == self.size()
+                    and self.pixmap().cacheKey() == self._pixmap_key):
+                return False
+            self._source = img
+            self._size = self.size()
+        else:
+            self._source = None
         img = np.ascontiguousarray(img)
         h, w = img.shape[:2]
         self.shape = (w, h)
@@ -88,6 +103,10 @@ class Image(W.QLabel):
                 Q.Qt.SmoothTransformation,
             )
         )
+
+        if self._source is not None:
+            self._pixmap_key = self.pixmap().cacheKey()
+        return True
 
     def xy(self, e):
         w, h = self.shape
@@ -128,6 +147,9 @@ class Lab(W.QMainWindow):
         self.engine = e = Engine(flight, args, names, run)
         self.hist = deque(maxlen=150)
         self.renderer = None
+        self.views_worker = rendering.RenderLane(self, self.show_preview)
+        self.displayed = None
+        self.camera_views = {}
         self.f = None
         self.project = None
         self.focus = None
@@ -159,7 +181,7 @@ class Lab(W.QMainWindow):
         self.src = study.revision()
         theme(self.prefs.get("light", False))
         self.status = title("Initializing")
-        self.status.setMinimumWidth(83)
+        self.status.setMinimumWidth(84)
         self.stats = W.QLabel("Preparing simulation")
         self.stats.setFont(mono())
         self.stats.setAlignment(Q.Qt.AlignRight | Q.Qt.AlignVCenter)
@@ -178,6 +200,7 @@ class Lab(W.QMainWindow):
         transport_icon(self.stopbtn,"land")
         self.pause = transport_icon(button("Pause", self.toggle),"pause")
         self.routines = W.QListWidget()
+        self.routines.setAlternatingRowColors(True)
         self.routines.addItems([item["label"] for item in self.scripts["scripts"]])
         self.routines.itemDoubleClicked.connect(self.launch)
         self.mode = combo(MODES, args.control)
@@ -241,7 +264,7 @@ class Lab(W.QMainWindow):
             ),
             self.viewport,
         )
-        self.center.layout().itemAt(0).widget().layout().addStretch()
+
         self.which = combo([])
         self.which.currentIndexChanged.connect(self.select_aircraft)
         self.inspect = Readings(["Signal", "Reading"], 10)
@@ -399,6 +422,9 @@ class Lab(W.QMainWindow):
         self.mode.currentTextChanged.connect(self.enable_fleet)
         self.routines.currentRowChanged.connect(self.enable_fleet)
         self.enable_fleet()
+        divider = W.QFrame()
+        divider.setObjectName("toolDivider")
+        divider.setFixedHeight(1)
         self.setCentralWidget(
             column(
                 toolbar(
@@ -415,6 +441,7 @@ class Lab(W.QMainWindow):
                     self.hint(self.record, "Record flights"),
                     self.stats,
                 ),
+                divider,
                 self.split,
                 self.note,
             )
@@ -436,9 +463,13 @@ class Lab(W.QMainWindow):
         self.wall = time.monotonic()
         self.simtime = 0
         self.last_ui = 0
+        self.pacer = FramePacer()
         self.timer = Q.QTimer(self)
+        self.timer.setTimerType(Q.Qt.PreciseTimer)
         self.timer.timeout.connect(self.draw)
         self.timer.start(round(1000 / self.c["render_fps"]))
+        self.source_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="source")
+        self.source_job = None
         self.watcher = Q.QTimer(self)
         self.watcher.timeout.connect(self.watch)
         self.watcher.start(4500)
@@ -609,6 +640,17 @@ class Lab(W.QMainWindow):
                 if text in ("Manual", "Lift or land", "Next drone", "Pause", "Placement"):
                     act.setAutoRepeat(False)
                 self.actions[text] = act
+            if name == "View":
+                pacing = menu.addMenu("Viewport pacing")
+                group = G.QActionGroup(pacing)
+                for mode in ("Automatic", "Power saver", "Fixed"):
+                    action = pacing.addAction(mode)
+                    group.addAction(action)
+                    action.setCheckable(True)
+                    action.setChecked(mode == self.prefs.get("pacing", "Automatic"))
+                    action.triggered.connect(
+                        lambda _, m=mode: self.prefs.update(pacing=m)
+                    )
         background = self.actions["Light background"]
         background.setCheckable(True)
         background.setChecked(self.prefs.get("light_background", False))
@@ -829,6 +871,10 @@ class Lab(W.QMainWindow):
         self.mode3.setCurrentIndex(0)
         if self.renderer:
             cam = self.renderer.cam
+            if self.renderer.c.get("room") == "Furnished apartment":
+                cam.azimuth, cam.elevation, cam.distance = 90, -64, 11.5
+                cam.lookat[:] = [0, 0, .35]
+                return
             cam.lookat[:] = [0, 0, 0.23]
             cam.distance = 5.4
             cam.azimuth = 122
@@ -859,7 +905,7 @@ class Lab(W.QMainWindow):
         dist, i = min(
             (
                 (np.linalg.norm(p - self.project(x)), j)
-                for j, x in enumerate(self.f.pos)
+                for j, x in enumerate((self.displayed or self.f).pos)
                 if self.project(x) is not None
             ),
             default=(999, 0),
@@ -978,19 +1024,32 @@ class Lab(W.QMainWindow):
     def map(self, f, flags):
         light = self.prefs["light_background"]
         bg = (216, 220, 223) if light else (11, 21, 32)
-        img = np.full((540, 960, 3), bg, np.uint8)
+        img = np.empty((540, 960, 3), np.uint8)
+        cv.rectangle(img, (0, 0), (959, 539), bg, -1)
+
+        # Keep placement at the launch mat scale used by the drag handler.
+        scale = 150
+        if self.renderer.c.get("room") == "Furnished apartment" and not self.in_placement:
+            width, depth, _ = self.renderer.c["dimensions"]
+            scale = min(900 / width, 470 / depth)
 
         def project(p):
             return tuple(
-                np.clip([480 + 150 * p[0], 270 - 150 * p[1]], -3000, 3000).astype(int)
+                np.clip([480 + scale * p[0], 270 - scale * p[1]], -3000, 3000).astype(int)
             )
 
-        cv.rectangle(img, (255, 45), (705, 495), (26, 49, 62), -1)
+        def batch(points):
+            xy = points[..., :2] * [scale, -scale] + [480, 270]
+            return np.clip(xy, -3000, 3000).astype(np.int32), np.ones(xy.shape[:-1], bool)
+
+        project.batch = batch
+        cv.rectangle(img, project((-1.5, 1.5)), project((1.5, -1.5)), (26, 49, 62), -1)
         for j in range(7):
-            cv.line(img, (255, 45 + j * 75), (705, 45 + j * 75), (50, 77, 92))
-            cv.line(img, (255 + j * 75, 45), (255 + j * 75, 495), (50, 77, 92))
+            z = (j - 3) * .5
+            cv.line(img, project((-1.5, z)), project((1.5, z)), (50, 77, 92))
+            cv.line(img, project((z, -1.5)), project((z, 1.5)), (50, 77, 92))
         for k, p, b in config.obstacles(self.renderer.c):
-            if k != "Ceiling":
+            if k != "Ceiling" and not (k == "Wall" and p[2] - b[2] > 2):
                 cv.rectangle(img, project(p - b), project(p + b), (119, 102, 84), 2)
         for i, p in enumerate(f.pos):
             angle = np.deg2rad(f.metrics[i, 5])
@@ -1022,77 +1081,53 @@ class Lab(W.QMainWindow):
             else:
                 img = self.renderer.feed(f, i, self.engine)
             if img is not None:
-                return view.detect(img) if kind == "Detection" else img
+                if kind == "Front":
+                    return img
+                return self.cached_image((i, kind), img, lambda: view.detect(img))
         elif f.track[i].frame is not None:
-            return render_frame(f.track[i], kind)
-        img = np.full((240, 320, 3), (12, 22, 33), np.uint8)
-        view.label(
-            img,
-            (20, 125),
-            "Video was not recorded" if self.review else "Waiting for image",
-        )
-        return img
+            # The inspector and vision grid often show the same exposure.
+            # A new tracker image replaces the entire set of annotations.
+            tr = f.track[i]
+            return self.cached_image((i, kind), tr.frame, lambda: render_frame(tr, kind))
 
-    def draw(self):
-        e = self.engine
-        now = time.monotonic()
-        if self.review:
-            if self.rate and now - self.last >= 0.1 / e.speed:
-                self.jump(self.rate)
-                self.last = now
-            f = self.review_frame
-        else:
-            f = e.frame
-        if f is None:
-            self.note.setText(e.status)
-            return
-        if (
-            self.renderer is None
-            or self.renderer.model is not f.model
-            or (not self.review and self.f and f.t < self.f.t)
-        ):
-            if self.renderer:
-                self.renderer.close()
-            prior = self.renderer.cam if self.renderer else None
-            self.renderer = view.Render(
-                f.model, self.review.config if self.review else self.c
-            )
-            if prior is not None:
-                self.renderer.cam = prior
-            if not self.review:
-                self.hist.clear()
-            self.history_time = -1
-            self.simtime = f.t
-            if not self.which.count():
-                self.which.addItems(
-                    [
-                        f"{j + 1}    {name.split('-')[0].title()}"
-                        for j, name in enumerate(f.colors)
-                    ]
-                )
-                for j, w in enumerate(self.plots):
-                    w.setText(f"{j + 1}  {f.colors[j].split('-')[0].title()}")
-        self.f = f
-        i = e.index
-        r = self.renderer
-        r.light_background = self.prefs["light_background"]
+        def placeholder():
+            img = np.empty((240, 320, 3), np.uint8)
+            cv.rectangle(img, (0, 0), (319, 239), (12, 22, 33), -1)
+            view.label(img, (20, 125), "Video was not recorded" if self.review
+                       else "Waiting for image")
+            return img
+
+        return self.cached_image(("empty", bool(self.review)), None, placeholder)
+
+    def cached_image(self, key, source, create):
+        entry = self.camera_views.get(key)
+        if entry is None or entry[0] is not source:
+            result = create()
+            result.flags.writeable = False
+            self.camera_views[key] = source, result
+            return result
+        return entry[1]
+
+    def show_preview(self, frame, mode, result):
+        if self.mode3.currentText() != mode or self.review:
+            return False
+        image, shape, project, elapsed = result
+        self.viewport._source = None
+        self.viewport.shape = shape
+        self.viewport.setPixmap(G.QPixmap.fromImage(image))
+        self.displayed, self.project = frame, project
         self.frames += 1
-        if not self.review and f.t - self.history_time >= 0.095:
-            self.hist.append(f)
-            self.history_time = f.t
-        if e.manual or self.keys:
-            self.controls()
-        if now - self.wall > 0.6:
-            self.fps = self.frames / (now - self.wall)
-            self.rtf = (f.t - self.simtime) / (now - self.wall)
-            self.frames = 0
-            self.wall = now
-            self.simtime = f.t
-        flags = {k for k, v in self.flags.items() if v.isChecked()}
-        if self.focus is not None:
-            r.cam.lookat[:] += 0.22 * (f.pos[i] - r.cam.lookat)
-            r.cam.distance += 0.16 * (1.25 - r.cam.distance)
-        r.load(f)
+        self.pacer.sample(elapsed)
+        return True
+
+    def present(self, f, r, flags, i):
+        mode = self.mode3.currentText()
+        if (not self.review and not self.top and mode not in ("First person", "Compare")
+                and rendering.transferable(r.renderer)):
+            self.views_worker.submit(r, f, self.hist, flags, i, self.viewport.size(), mode)
+            return False
+        self.views_worker.drain()
+        self.displayed = f
         if self.top:
             img, self.project = self.map(f, flags)
         elif self.mode3.currentText() == "First person":
@@ -1121,10 +1156,10 @@ class Lab(W.QMainWindow):
             )
             self.project = None
         else:
-            img, self.project = r.view(f)
-            view.overlay(img, f, self.project, self.hist, flags, i)
+            img, self.project = r.preview_frame(f,self.hist,flags,i)
         if (
             self.project
+            and r.c.get("room") != "Furnished apartment"
             and img.shape[1] == 960
             and self.viewport.width() / max(1, self.viewport.height()) < 1.38
         ):
@@ -1136,8 +1171,94 @@ class Lab(W.QMainWindow):
                 return (v[0] - offset, v[1]) if v else None
 
             self.project = crop
-            img = img[:, offset:-offset]
-        self.viewport.show_rgb(img)
+            # Keep a stable view of a paused preview on narrow windows.
+            if img.flags.writeable:
+                img = img[:, offset:-offset]
+            else:
+                if getattr(self, "_crop_source", None) is not img:
+                    self._crop_source = img
+                    self._crop = img[:, offset:-offset]
+                img = self._crop
+        return self.viewport.show_rgb(img)
+
+    def draw(self):
+        e = self.engine
+        now = time.monotonic()
+        if self.review:
+            if self.rate and now - self.last >= 0.1 / e.speed:
+                self.jump(self.rate)
+                self.last = now
+            f = self.review_frame
+        else:
+            f = e.frame
+        if f is None:
+            self.note.setText(e.status)
+            return
+        if (
+            self.renderer is None
+            or self.renderer.model is not f.model
+            or (not self.review and self.f and f.t < self.f.t)
+        ):
+            self.views_worker.drain()
+            if self.renderer:
+                self.renderer.close()
+            prior = self.renderer.cam if self.renderer else None
+            self.camera_views.clear()
+            self.renderer = view.Render(
+                f.model, self.review.config if self.review else self.c
+            )
+            room = self.renderer.c.get("room")
+            if prior is not None:
+                self.renderer.cam = prior
+            if not self.review and room != getattr(self, "previous_room", None) and (
+                room == "Furnished apartment" or getattr(self, "previous_room", None) == "Furnished apartment"
+            ):
+                self.home()
+            self.previous_room = room
+            if not self.review:
+                self.hist.clear()
+            self.history_time = -1
+            self.simtime = f.t
+            if not self.which.count():
+                self.which.addItems(
+                    [
+                        f"{j + 1}    {name.split('-')[0].title()}"
+                        for j, name in enumerate(f.colors)
+                    ]
+                )
+                for j, w in enumerate(self.plots):
+                    w.setText(f"{j + 1}  {f.colors[j].split('-')[0].title()}")
+        self.f = f
+        i = e.index
+        r = self.renderer
+        r.light_background = self.prefs["light_background"]
+        if not self.review and f.t - self.history_time >= 0.095:
+            self.hist.append(f)
+            self.history_time = f.t
+        if e.manual or self.keys:
+            self.controls()
+        if now - self.wall > 0.6:
+            self.fps = self.frames / (now - self.wall)
+            self.rtf = (f.t - self.simtime) / (now - self.wall)
+            self.frames = 0
+            self.wall = now
+            self.simtime = f.t
+        flags = {k for k, v in self.flags.items() if v.isChecked()}
+        if self.focus is not None:
+            r.cam.lookat[:] += 0.22 * (f.pos[i] - r.cam.lookat)
+            r.cam.distance += 0.16 * (1.25 - r.cam.distance)
+        r.load(f)
+        # Sensor capture and input above run on every tick. First-person
+        # video is also a radio consumer, so never gate its sampling.
+        pacing = self.prefs.get("pacing", "Automatic")
+        if pacing == "Automatic":
+            self.pacer.poll_profile(now, self.source_worker)
+        due = self.pacer.due(now, self.c["render_fps"], pacing, e.load)
+        if due or self.mode3.currentText() == "First person":
+            start = time.monotonic()
+            if self.present(f, r, flags, i):
+                self.frames += 1
+                self.pacer.sample(time.monotonic() - start)
         if now - self.last_ui < 0.085:
             return
         self.last_ui = now
@@ -1289,7 +1410,7 @@ class Lab(W.QMainWindow):
         elif tab == 2:
             for j, (panel, sel) in enumerate(self.views):
                 tile = (
-                    self.camera_frame(f, j, sel.currentText()).copy()
+                    self.camera_frame(f, j, sel.currentText())
                     if j < 5
                     else self.map(f, flags)[0]
                 )
@@ -1299,21 +1420,27 @@ class Lab(W.QMainWindow):
                     )
                 panel.show_rgb(tile)
         elif 3 <= tab <= 6:
-            text = [
-                "\n".join(
+            # Avoid formatting other tabs' histories on each refresh.
+            if tab == 3:
+                text = "\n".join(
                     f"#{j + 1}   {f.rssi[j]:.1f} dBm    {f.metrics[j, 14]:.0f} ms   drops {f.lost[j]}   {'online' if f.links[j] else 'offline'}"
                     for j in range(5)
-                )
-                + "\n"
-                + "\n".join(
+                ) + "\n" + "\n".join(
                     "   ".join(map(str, x))
                     for x in reversed(f.events)
                     if int(x[1]) == i + 1
-                ),
-                "\n".join("    ".join(map(str, x)) for x in reversed(f.events)),
-                "\n".join(list(e.messages)[-70:]),
-                f"Rendering   {self.fps:.1f} FPS     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\nControl  100 Hz    Frame budget used by simulation  {e.load:.0%}\nDownward image synthesis (ms)   {f.metrics[:, 15].round(2)}\nCamera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}",
-            ][tab - 3]
+                )
+            elif tab == 4:
+                text = "\n".join("    ".join(map(str, x)) for x in reversed(f.events))
+            elif tab == 5:
+                text = "\n".join(list(e.messages)[-70:])
+            else:
+                text = (
+                    f"Rendering   {self.fps:.1f} FPS     Viewport interval   {self.pacer.divisor} tick(s)     Real-time factor  {self.rtf:.2f}     Physics  {1 / f.model.opt.timestep:.0f} Hz\n"
+                    f"Control  100 Hz    Frame budget used by simulation  {e.load:.0%}\n"
+                    f"Downward image synthesis (ms)   {f.metrics[:, 15].round(2)}\n"
+                    f"Camera drops    {f.drops}\nBatch   {self.child.state() if self.child else 'idle'}"
+                )
             w = self.logs[tab - 3]
             if w.toPlainText() != text and not w.textCursor().hasSelection():
                 bar = w.verticalScrollBar()
@@ -1355,10 +1482,7 @@ class Lab(W.QMainWindow):
         if self.review:
             self.step = j
             self.review_frame = self.review.get(j)
-            self.hist = deque(
-                (self.review.get(n, False) for n in range(max(0, j - 110), j + 1)),
-                maxlen=150,
-            )
+            self.hist = deque(self.review.history(j), maxlen=150)
 
     def play(self, rate):
         if self.review:
@@ -1372,6 +1496,7 @@ class Lab(W.QMainWindow):
 
     def export(self):
         if self.review:
+            self.views_worker.drain()
             self.review.export(
                 self.renderer, {k for k, v in self.flags.items() if v.isChecked()}
             )
@@ -1580,27 +1705,21 @@ class Lab(W.QMainWindow):
         )
 
     def watch(self):
-        rev = study.revision()
-        if rev != self.src:
+        if self.source_job is None:
+            self.source_job = self.source_worker.submit(study.changes_since, self.src)
+        if not self.source_job.done():
+            self.watcher.setInterval(100)
+            return
+        job, self.source_job = self.source_job, None
+        self.watcher.setInterval(4500)
+        try:
+            self.src, messages = job.result()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.engine.messages.append(f"Repository scan failed: {exc}")
+            return
+        if messages:
             self.changed = True
-            old = self.src["sha256"]
-            self.src = rev
-            changes = sorted(
-                k
-                for k in set(old) | set(rev["sha256"])
-                if old.get(k) != rev["sha256"].get(k)
-            )
-            self.engine.messages.append(
-                "Source changed. Reload for imported modules. " + ", ".join(changes)
-            )
-            for name in changes:
-                if name in rev["sha256"]:
-                    try:
-                        self.engine.messages.append(
-                            name + "  " + " ".join(study.options(repository() / name))
-                        )
-                    except (OSError, SyntaxError) as ex:
-                        self.engine.messages.append(str(ex))
+            self.engine.messages.extend(messages)
             if self.auto:
                 self.run_batch()
 
@@ -1634,7 +1753,9 @@ class Lab(W.QMainWindow):
         W.QApplication.instance().removeEventFilter(self)
         self.clear_controls()
         self.timer.stop()
+        self.views_worker.close()
         self.watcher.stop()
+        self.source_worker.shutdown(wait=False, cancel_futures=True)
         self.engine.post("quit")
         self.engine.join(3)
         if self.child and self.child.state() != Q.QProcess.NotRunning:

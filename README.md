@@ -82,6 +82,16 @@ The main demo opens with **Arrow**, then runs **Diamond** and **Square**. Choose
    views in replay are rendered from poses. Legacy recordings still use
    `--replay DIRECTORY` with the classic viewer.
 
+### Viewport performance
+
+Choose **View → Viewport pacing**. Automatic reduces redraws under sustained
+load and leaves extra headroom on quiet Linux power profiles. Power saver
+caps the observer at 30 FPS. Fixed requests the configured rate. The
+observer reuses unchanged frames, so a stationary or paused scene may
+report zero new frames. Physics, control and camera schedules stay the same.
+See [Build instructions](BUILD.md#acceleration-and-benchmarks) for the
+optional native acceleration and benchmark commands.
+
 ### Flying and editing
 
 M enters or leaves manual mode. T toggles takeoff and landing on the selected
@@ -137,8 +147,13 @@ guarantee of accuracy. Perfect uses physical navigation state. Custom uses
 the editable parameters. Measured uses selected log fits. The simulator
 still knows contact, damage and charge for physical and safety logic.
 
-Room editor supports built-in layouts and custom metric dimensions. Select
-an object type and click to add, drag to move or right-click to delete.
+Room editor supports built-in layouts and custom metric dimensions.
+Choose **Furnished apartment** for a 12 × 6 m bedroom, lounge and study.
+Home and Top down show the complete layout. Placement remains centered
+on the 3 m launch mat. The observer can see through walls while the front
+cameras see opaque partitions. The standard manual flight limits still apply.
+
+Select an object type and click to add, drag to move or right-click to delete.
 Edit the selected object's coordinates and size below the plan, then Update.
 Additional mats reuse the same print and lack independent global IDs.
 The downward view approximates objects with projected top faces and shadows.

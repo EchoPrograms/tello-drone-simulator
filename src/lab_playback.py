@@ -1,6 +1,7 @@
 """Time-indexed playback and exports. No live flight commands."""
 
 import csv, json
+from bisect import bisect_right
 from pathlib import Path
 from types import SimpleNamespace
 import cv2 as cv
@@ -42,7 +43,13 @@ class Playback:
         self.frames = list(lines("frames.jsonl"))
         self.tools = list(lines("instruments.jsonl"))
         with (self.path / "commands.csv").open() as stream:
-            self.events = list(csv.reader(stream))[1:]
+            self.events = [row for row in list(csv.reader(stream))[1:] if row]
+        self._event_times = [float(row[0]) for row in self.events]
+        # Preserve file order for stitched or edited logs with backward jumps.
+        self._ordered = all(a <= b for a, b in zip(self._event_times, self._event_times[1:]))
+        self._window = {}
+        self._telemetry = {}
+        self.has_video = (self.path / "video").is_dir()
         self.metrics = np.genfromtxt(
             self.path / "metrics.csv", delimiter=",", skip_header=1, ndmin=2
         )
@@ -57,7 +64,43 @@ class Playback:
         self.times = np.array([x[0] for x in self.frames[:n]])
         self.n = n
 
+    def history(self, j):
+        """Reuse only the overlapping telemetry frames, never decoded video."""
+        previous = self._window
+        self._window = {
+            i: previous[i] if i in previous else self.get(i, video=False)
+            for i in range(max(0, j - 110), j + 1)
+        }
+        return self._window.values()
+
+    def events_at(self, t):
+        if self._ordered:
+            end = bisect_right(self._event_times, t)
+            return self.events[max(0, end - 80):end]
+        return [e for stamp, e in zip(self._event_times, self.events) if stamp <= t][-80:]
+
     def get(self, j, video=True):
+        import copy
+
+        # Share detached telemetry with history and adjacent reverse seeks.
+        # Video always gets separate trackers so annotations cannot leak.
+        f = self._telemetry.get(j)
+        if f is None:
+            f = self._read_frame(j)
+            if len(self._telemetry) >= 224:
+                del self._telemetry[next(iter(self._telemetry))]
+            self._telemetry[j] = f
+        if video and self.has_video:
+            f = copy.copy(f)
+            f.track = [copy.copy(a) for a in f.track]
+            for i, tr in enumerate(f.track):
+                p = self.path / "video" / f"{j}-{i}.jpg"
+                if p.exists():
+                    tr.frame = cv.imread(str(p), 0)
+                    tr.state = "Recorded"
+        return f
+
+    def _read_frame(self, j):
         import copy
 
         f = copy.copy(self.base)
@@ -69,11 +112,11 @@ class Playback:
         f.q, f.est, f.rot, f.battery, f.flying, f.ctrl, f.damage, f.mapped = map(
             np.array, (q, est, rot, bat, flying, ctrl, damage, mapped)
         )
-        f.pos = f.q.reshape(5, 7)[:, :3]
+        f.pos = f.q[:35].reshape(5, 7)[:, :3]
         f.target, f.cov, f.tof, f.wake, f.rssi, f.v, f.acc = map(
             np.array, self.tools[j][:7]
         )
-        f.events = [e for e in self.events if e and float(e[0]) <= t][-80:]
+        f.events = self.events_at(t)
         f.track = [copy.copy(a) for a in f.track]
         if len(self.tools[j]) > 7:
             info = self.tools[j][7]
@@ -81,12 +124,6 @@ class Playback:
                 setattr(f, key, np.array(info[key]))
             for tr, details in zip(f.track, info["tracking"]):
                 tr.state, tr.matches = details
-        if video:
-            for i, tr in enumerate(f.track):
-                p = self.path / "video" / f"{j}-{i}.jpg"
-                if p.exists():
-                    tr.frame = cv.imread(str(p), 0)
-                    tr.state = "Recorded"
         return f
 
     def export(self, renderer, flags):

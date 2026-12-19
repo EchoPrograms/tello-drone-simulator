@@ -110,9 +110,10 @@ class Airframe:
             & (np.linalg.norm(gyro, axis=1) < 0.12)
             & (np.abs(np.linalg.norm(self.specific, axis=1) - 9.81) < 0.35)
         )
-        delta[steady] += 0.009 * np.cross(
-            self.specific[steady] / 9.81, self.rotation[steady, 2]
-        )
+        if steady.any():
+            delta[steady] += 0.009 * np.cross(
+                self.specific[steady] / 9.81, self.rotation[steady, 2]
+            )
         for i in range(5):
             self.rotation[i] = self.rotation[i] @ cv2.Rodrigues(delta[i])[0]
         measured = np.clip(
@@ -209,6 +210,12 @@ class Airframe:
             0.014 * thrust[:, None]
             + 0.004 * np.linalg.norm(relative, axis=1, keepdims=True)
         ) * relative
+        if not thrust.any():
+            # Wind and drag still apply. With no rotor thrust, all wake
+            # terms and ground-effect increments are exactly zero.
+            self.wake.fill(0)
+            self.wake_torque.fill(0)
+            return drag
         gap = xyz[None, :, :] - xyz[:, None, :]
         width = 0.085 + 0.12 * np.maximum(0, gap[:, :, 2])
         overlap = np.exp(-np.sum(gap[:, :, :2] ** 2, axis=2) / (2 * width**2))
@@ -229,10 +236,11 @@ class Airframe:
         )
 
     def motors(self, demand, ctrl, shaft_load=None):
-        load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)
         # Lab estimates shaft power from measured RPM. Using delivered
         # thrust here would grant inefficient motors free battery life.
-        if shaft_load is not None:
+        if shaft_load is None:
+            load = np.maximum(ctrl.reshape(5, 4), 0) / (MASS * 9.81 / 4)
+        else:
             load = shaft_load
         draw = 0.12 + 0.88 * np.mean(load**1.5, axis=1)
         self.charge = np.maximum(
@@ -246,6 +254,10 @@ class Airframe:
         drop = current * self.resistance * (1 + 0.35 * (1 - self.charge))
         self.sag += (1 - np.exp(-CONTROL_DT / 0.8)) * (0.24 * drop - self.sag)
         self.volts = np.maximum(2.8, ocv - 0.76 * drop - self.sag)
+        if demand is None:
+            # Advance the same noise stream as an armed controller.
+            self.rng.normal(1, 0.003, (5, 4))
+            return np.zeros((5, 4))
         available = 0.42 * (self.volts[:, None] / 4.35) ** 2
         throttle = np.round(512 * np.sqrt(np.clip(demand / available, 0, 1))) / 512
         thrust = available * throttle**2 * self.gain * self.rng.normal(1, 0.003, (5, 4))

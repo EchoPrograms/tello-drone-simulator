@@ -60,6 +60,37 @@ To run tests after building Linux, set TELLO_REPO to a trusted checkout.
 
 For release verification run `(cd build && sha256sum -c SHA256SUMS)`.
 
+## Acceleration and benchmarks
+
+The builder includes a CPython extension for the motors, contact processing
+and camera pixels when it finds a C compiler. Install `cc` for Linux builds
+and put `zig` on PATH for Windows cross-compilation (tested with Zig 0.13.0).
+On a Linux build host without Zig you can install a local copy with
+
+    uv pip install --target build/linux/zig-tools ziglang==0.13.0
+    export PATH="$PWD/build/linux/zig-tools/ziglang:$PATH"
+
+Run `tools/build.sh --reuse-runtime` after adding the compilers if both
+runtimes are already installed. Without the corresponding compiler the
+builder packages the NumPy implementation. End users need no compiler.
+Set `TELLO_PYTHON_ONLY=1` to force the portable path for comparison.
+
+For Linux tests with the packaged extension, use a trusted TELLO_REPO
+and the bundled runtime. The render and UI probes need a graphical session.
+
+    export PYTHONPATH=build/linux/src:tests
+    python_lab=build/linux/runtime/bin/python3.10
+    "$python_lab" -B -m unittest discover -s tests
+    "$python_lab" -B tools/lab_bench.py --render --kernels
+    "$python_lab" -B tools/lab_workloads.py --verify
+    TELLO_PYTHON_ONLY=1 "$python_lab" -B tools/lab_workloads.py --verify
+    "$python_lab" -B tools/lab_ui_bench.py --airborne --automatic
+
+Compare the swarm and replay digests on the same machine and runtime.
+The swarm digest includes each physics step, estimated state, battery,
+motor speeds and downward camera pixels. The UI probe runs an Arrow
+flight in a temporary profile and measures delivered and painted frames.
+
 ## Release verification
 
 After building, run both flight modes and replay one of the printed

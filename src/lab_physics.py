@@ -2,10 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
+from functools import lru_cache
 import time
 import cv2 as cv
 import numpy as np
 import mujoco as mj
+import lab_kernels
 from lab_config import obstacles
 from lab_filter import Filter
 from tello_dynamics import MASS, TOF_GROUPS
@@ -21,6 +23,31 @@ def observe(tr, frame, dt, R, pos, vel, enabled, recent, texture, unknown):
         frame, pos[2], R, enabled, dt, vel, pos if recent else None, texture, unknown
     )
     return tr, fix, flow, (time.perf_counter() - start) * 1000
+
+
+@lru_cache(maxsize=16)
+def _motor_response(dt, lag_bytes):
+    # Include measured lag values in the key for trial changes and restores.
+    lag = np.frombuffer(lag_bytes, dtype=np.float64).reshape(5, 4)
+    return 1 - np.exp(-dt / lag), 1 - np.exp(-dt / (0.63 * lag))
+
+
+@lru_cache(maxsize=8)
+def _optics(focal, rolling_ms):
+    # Only the camera calibration is fixed. Recompute motion and noise for
+    # every exposure, including frames of a stationary aircraft.
+    y, x = np.mgrid[:240, :320].astype(np.float32)
+    x -= 160
+    y -= 120
+    r = (x * x + y * y) / 40000
+    scale = 1 + 0.012 * r + (1 - focal)
+    time = y[:, :1] * rolling_ms / 240000
+    return x[:1].copy(), y[:, :1].copy(), 160 + x * scale, 120 + y * scale, time, 1 - 0.19 * r
+
+
+_BEAMS = np.array([[0, 0, -1], [.1, 0, -1], [-.1, 0, -1],
+                   [0, .1, -1], [0, -.1, -1]], float)
+_BEAM_WEIGHT = np.array([1., .42, .42, .42, .42])
 
 
 class Hardware:
@@ -42,7 +69,8 @@ class Hardware:
         self.surfaces = {
             m.geom(f"room_{i}_{k}").id
             for i, (k, _, _) in enumerate(self.world)
-            if k in ("Platform", "Table", "Chair", "Mat", "Obstacle")
+            if k in ("Platform", "Table", "Chair", "Mat", "Obstacle", "Sofa", "Cushion",
+                     "Bed", "Duvet", "Pillow", "Cabinet")
         }
         self.filters = Filter(a)
         self.floor_scale = 1
@@ -63,7 +91,7 @@ class Hardware:
         a.capacity *= self.health
         self.resistance = a.resistance * (1 + 2 * (1 - self.health))
         self.eff = value("efficiency")[:, None]
-        self.mass = m.body_mass[1:].copy()
+        self.mass = m.body_mass[1:6].copy()
         a.surface = config["surface"]
         self.current = np.zeros(5)
         self.rpm = np.zeros((5, 4))
@@ -93,17 +121,29 @@ class Hardware:
 
     def motor_step(self):
         s = self.s
+        # At rest the entire rotor update is the identity. Do not skip
+        # residual spin-down, a failed rotor or the disarm transition.
+        if not s.flying.any() and not self.rpm.any():
+            self.armed.fill(-1)
+            s.data.ctrl[:20].fill(0)
+            return
         t = s.data.time
+        up, down = _motor_response(self.dt, self.lag.tobytes())
+        if lab_kernels.native and lab_kernels.native.motors(
+            (s.flying, s.damage.failed, s.power, self.armed, self.rpm, self.phase,
+             self.spin_delay, up, down, self.eff, self.bent, self.guard, s.data.ctrl[:20]),
+            t, self.base_rpm, self.dt * np.pi / 30, 2 * np.pi, MASS * 9.81 / 4,
+        ):
+            return
         self.armed[~s.flying] = -1
         self.armed[(self.armed < 0) & s.flying] = t
         target = self.base_rpm * np.sqrt(s.power / (MASS * 9.81 / 4))
         target *= np.clip((t - self.armed[:, None] - self.spin_delay) / 0.075, 0, 1)
-        tau = np.where(target > self.rpm, self.lag, 0.63 * self.lag)
-        self.rpm += (1 - np.exp(-self.dt / tau)) * (target - self.rpm)
+        self.rpm += np.where(target > self.rpm, up, down) * (target - self.rpm)
         self.rpm[s.damage.failed] = 0
         self.phase = (self.phase + self.rpm * (self.dt * np.pi / 30)) % (2 * np.pi)
         losses = self.bent * (1 + 0.35 * np.sin(self.phase)) + 0.12 * self.guard
-        s.data.ctrl[:] = (
+        s.data.ctrl[:20] = (
             (
                 (self.rpm / self.base_rpm) ** 2
                 * (MASS * 9.81 / 4)
@@ -133,44 +173,36 @@ class Hardware:
     def ranges(self, R):
         s = self.s
         dist = np.full(5, -1.0)
-        # Beam returns are weighted by off-axis angle, range and incidence.
-        for i, p in enumerate(s.xyz):
-            beams = []
-            for x, y in ((0, 0), (0.1, 0), (-0.1, 0), (0, 0.1), (0, -0.1)):
-                direction = R[i] @ [x, y, -1.0]
-                g = np.zeros(1, np.int32)
-                normal = np.zeros(3)
-                d = mj.mj_ray(
-                    s.model,
-                    s.data,
-                    p - 0.014 * R[i, :, 2],
-                    direction / np.linalg.norm(direction),
-                    TOF_GROUPS,
-                    True,
-                    i + 1,
-                    g,
-                    normal,
-                )
-                if 0 < d < 4:
-                    weight = (
-                        abs(direction @ normal)
-                        * (1 if not x + y else 0.42)
-                        / (0.04 + d * d)
-                    )
-                    beams.append((d, weight))
-            if not beams:
-                continue
-            d, w = np.array(beams).T
-            near = np.count_nonzero(np.linalg.norm(s.xyz - p, axis=1) < 0.35) - 1
-            ir = self.c["sunlight"] * self.c["window"] / 100 + 0.06 * near
-            signal = (
-                w.sum()
-                * self.c["reflectivity"]
-                * (self.floor_scale if np.max(abs(p[:2])) > 1.5 else 1)
-            )
+        g = np.zeros(1, np.int32)
+        # Keep the same 25 independent MuJoCo intersections and incidence
+        # normals. Batched vector products retain per-ray dot-product order.
+        directions = (R[:, None] @ _BEAMS[:, :, None])[..., 0]
+        lengths = np.sqrt(directions[..., None, :] @ directions[..., :, None])[..., 0]
+        rays = directions / lengths
+        origins = s.xyz - .014 * R[:, :, 2]
+        normals = np.zeros_like(rays)
+        hits = np.empty((5, 5))
+        for i, origin in enumerate(origins):
+            for j, ray in enumerate(rays[i]):
+                hits[i, j] = mj.mj_ray(s.model, s.data, origin, ray, TOF_GROUPS,
+                                       True, i + 1, g, normals[i, j])
+        valid = (hits > 0) & (hits < 4)
+        incidence = np.abs((directions[..., None, :] @ normals[..., :, None])[..., 0, 0])
+        weights = incidence * _BEAM_WEIGHT / (.04 + hits * hits)
+        weights[~valid] = 0
+        totals = weights.sum(axis=1)
+        weighted = (weights * hits).sum(axis=1)
+        proximity = np.linalg.norm(s.xyz[:, None] - s.xyz, axis=2)
+        nearby = np.count_nonzero(proximity < .35, axis=1) - 1
+        outside = np.max(abs(s.xyz[:, :2]), axis=1) > 1.5
+        sunlight = self.c["sunlight"] * self.c["window"] / 100
+        # Preserve conditional draws and their order for weak or lost beams.
+        for i in np.flatnonzero(valid.any(axis=1)):
+            ir = sunlight + .06 * nearby[i]
+            signal = totals[i] * self.c["reflectivity"] * (self.floor_scale if outside[i] else 1)
             if signal < 0.03 or self.rng.random() < min(0.65, ir / (signal + 1) * 0.3):
                 continue
-            z = np.average(d, weights=w)
+            z = weighted[i] / totals[i]
             dist[i] = z + self.rng.normal(
                 0, 0.002 * (1 + ir + z * z) / max(0.12, signal) ** 0.5
             )
@@ -180,7 +212,7 @@ class Hardware:
         s = self.s
         a = s.air
         c = self.c
-        v = s.data.xfrc_applied[1:]
+        v = s.data.xfrc_applied[1:6]
         self.current[:] = a.current
         self.temperature += (
             0.01
@@ -214,7 +246,8 @@ class Hardware:
         v[:, :3] += (
             self.wake_rng.normal(size=(5, 3)) * a.wake[:, None] * 0.09 * c["wake"]
         )
-        thrust = s.data.ctrl.reshape(5, 4).sum(1)
+        thrust = s.data.ctrl[:20].reshape(5, 4).sum(1)
+        powered = thrust.any()
         for k, p, size in self.world:
             delta = s.xyz - p
             if k in ("Fan", "Window") and c["airflow"] in ("fan", "window"):
@@ -222,6 +255,8 @@ class Hardware:
                     1 + abs(delta[:, 0])
                 )
                 v[:, 0] += 0.045 * jet * np.sign(-p[0] or 1)
+            if not powered:
+                continue
             gap = delta - np.clip(delta, -size, size)
             d = np.linalg.norm(gap, axis=1)
             normal = gap / np.maximum(d[:, None], 0.001)
@@ -231,33 +266,31 @@ class Hardware:
                 :, None
             ] * normal
 
-    def image(self, i, image, dt):
+    def image(self, i, image, dt, noise_job=None):
 
         s = self.s
         c = self.c
-        if not hasattr(self, "grid"):
-            y, x = np.mgrid[:240, :320].astype(np.float32)
-            x -= 160
-            y -= 120
-            self.grid = x, y, (x * x + y * y) / 40000
-        x, y, r = self.grid
+        x, y, u0, v0, time, vignette = _optics(self.focal[i], c["rolling_ms"])
         # Row time causes a motion-dependent skew, separate from shutter integration.
         cam = s.data.cam_xmat[s.down_ids[i]].reshape(3, 3)
         vel = cam.T @ s.rates[i, :3]
-        scale = 1 + 0.012 * r + (1 - self.focal[i])
-        time = y * c["rolling_ms"] / 240000
-        yaw = self.mount[i] * 0.017453 + s.rates[i, 5] * time
         f = s.camera.K[0, 0] / max(0.1, s.xyz[i, 2])
-        u = 160 + x * scale - y * yaw + vel[0] * f * time
-        v = 120 + y * scale + x * yaw - vel[1] * f * time
+        if lab_kernels.native and u0.dtype == np.float64 and time.dtype == np.float32:
+            u, v = lab_kernels.native.rolling_maps(
+                u0, v0, time, self.mount[i], s.rates[i, 5], vel[0] * f, vel[1] * f
+            )
+        else:
+            yaw = self.mount[i] * 0.017453 + s.rates[i, 5] * time
+            u = u0 - y * yaw + vel[0] * f * time
+            v = v0 + x * yaw - vel[1] * f * time
         img = cv.remap(
             image,
-            u.astype("f"),
-            v.astype("f"),
+            u.astype("f", copy=False),
+            v.astype("f", copy=False),
             cv.INTER_LINEAR,
             borderMode=cv.BORDER_REPLICATE,
         ).astype("f")
-        img *= 1 - 0.19 * r
+        img *= vignette
 
         # Sun-cast moving shadows and top faces projected onto the image plane.
         def project(points):
@@ -317,9 +350,13 @@ class Hardware:
             cv.rectangle(
                 img, (0, 0), (int(100 * c["dirt"]), int(70 * c["dirt"])), 12, -1
             )
+        noise = (noise_job.result() if noise_job is not None else
+                 self.vision_rng.standard_normal(img.shape, dtype=np.float32))
+        if lab_kernels.native and type(c["noise"]) in (float, int):
+            return lab_kernels.native.expose_pixels(img, noise, c["noise"], self.quality[i])
         sigma = np.sqrt(1.5 + 0.045 * np.maximum(0, img)) * c["noise"] / self.quality[i]
         return np.clip(
-            img + self.vision_rng.standard_normal(img.shape, dtype=np.float32) * sigma,
+            img + noise * sigma,
             0,
             255,
         ).astype("uint8")
@@ -391,8 +428,12 @@ class Hardware:
             self.drops[i] += 1
             return
         start = time.perf_counter()
-        frame, dt = s.camera.capture(i, s.mat, s.shades)
-        frame = self.image(i, frame, dt)
+        # Each generator has one owner until result() returns. Both jobs
+        # finish before the next delay/drop draw, snapshot or physics tick.
+        sensor = POOL.submit(s.camera.rng.standard_normal, (240, 320), dtype=np.float32)
+        noise = POOL.submit(self.vision_rng.standard_normal, (240, 320), dtype=np.float32)
+        frame, dt = s.camera.capture(i, s.mat, s.shades, sensor)
+        frame = self.image(i, frame, dt, noise)
         self.ms[i] = (time.perf_counter() - start) * 1000
         delay = self.c["delay_ms"] * 0.001 * self.vision_rng.uniform(0.8, 1.2)
         # Center the pose on the exposure instead of the readout time.

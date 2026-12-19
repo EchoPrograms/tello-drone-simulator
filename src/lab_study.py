@@ -1,6 +1,6 @@
 """Experiment manifests, plot samples, calibration and trial reports."""
 
-import ast, hashlib, json, subprocess
+import ast, hashlib, json, os, subprocess
 from pathlib import Path
 import numpy as np
 from lab_config import save
@@ -33,15 +33,35 @@ def revision():
 
 
 def scripts(root):
-    return sorted(
-        p
-        for p in root.rglob("*.py")
-        if not any(
-            part.startswith(".") or part in ("venv", "site-packages")
-            for part in p.relative_to(root).parts
-        )
-        and p.resolve().is_relative_to(root)
-    )
+    # Prune ignored trees before walking them. Do not follow directory
+    # symlinks, and keep the original rule for links to files outside root.
+    result = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("venv", "site-packages")]
+        for name in files:
+            if name.endswith(".py") and not name.startswith("."):
+                path = Path(folder) / name
+                if path.resolve().is_relative_to(root):
+                    result.append(path)
+    return sorted(result)
+
+
+def changes_since(previous):
+    """Run filesystem access, Git and parsing entirely outside the UI."""
+    current = revision()
+    if previous == current:
+        return current, []
+    before, after = previous["sha256"], current["sha256"]
+    names = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    messages = ["Source changed. Reload for imported modules. " + ", ".join(names)]
+    root = repository()
+    for name in names:
+        if name in after:
+            try:
+                messages.append(name + "  " + " ".join(options(root / name)))
+            except (OSError, SyntaxError) as exc:
+                messages.append(str(exc))
+    return current, messages
 
 
 def options(path):
@@ -72,38 +92,33 @@ def options(path):
 FIELDS = "x y z roll pitch yaw error_m voltage current rpm1 rpm2 rpm3 rpm4 temperature latency_ms camera_ms flow_support nearest_m command_ms".split()
 
 
+_SELF_DISTANCE = np.eye(5) * 1e6
+
+
 def sample(s):
-    a = s.air
-    h = s.hw
-    delta = s.xyz[:, None] - s.xyz
-    distance = np.linalg.norm(delta, axis=2) + np.eye(5) * 1e6
-    R = s.data.xmat[1:].reshape(5, 3, 3)
-    angles = np.rad2deg(
-        np.column_stack(
-            (
-                np.arctan2(R[:, 2, 1], R[:, 2, 2]),
-                np.arcsin(-R[:, 2, 0].clip(-1, 1)),
-                np.arctan2(R[:, 1, 0], R[:, 0, 0]),
-            )
-        )
-    )
-    err = np.where(s.mapped, np.linalg.norm(s.xyz - a.position, axis=1), np.nan)
-    metrics = np.column_stack(
-        (
-            s.xyz,
-            angles,
-            err,
-            a.volts,
-            h.current,
-            h.rpm,
-            h.temperature,
-            s.net.latency,
-            h.ms,
-            [len(t.tracks) / 42 for t in s.trackers],
-            distance.min(axis=1),
-            s.net.command_ms,
-        )
-    )
+    # One detached array in the recording column order. Avoid stacking
+    # intermediate angle and telemetry arrays on every UI snapshot.
+    a, h = s.air, s.hw
+    xyz = s.xyz
+    delta = xyz[:, None] - xyz
+    distance = np.linalg.norm(delta, axis=2) + _SELF_DISTANCE
+    R = s.data.xmat[1:6].reshape(5, 3, 3)
+    metrics = np.empty((5, 19))
+    metrics[:, :3] = xyz
+    np.arctan2(R[:, 2, 1], R[:, 2, 2], out=metrics[:, 3])
+    np.arcsin(-R[:, 2, 0].clip(-1, 1), out=metrics[:, 4])
+    np.arctan2(R[:, 1, 0], R[:, 0, 0], out=metrics[:, 5])
+    np.rad2deg(metrics[:, 3:6], out=metrics[:, 3:6])
+    metrics[:, 6] = np.where(s.mapped, np.linalg.norm(xyz - a.position, axis=1), np.nan)
+    metrics[:, 7] = a.volts
+    metrics[:, 8] = h.current
+    metrics[:, 9:13] = h.rpm
+    metrics[:, 13] = h.temperature
+    metrics[:, 14] = s.net.latency
+    metrics[:, 15] = h.ms
+    metrics[:, 16] = [len(t.tracks) / 42 for t in s.trackers]
+    metrics[:, 17] = distance.min(axis=1)
+    metrics[:, 18] = s.net.command_ms
     return metrics
 
 
@@ -162,7 +177,7 @@ class Study:
             s.air.wake,
             s.net.rssi,
             s.rates[:, :3],
-            s.data.qacc.reshape(5, 6)[:, :3],
+            s.data.qacc[:30].reshape(5, 6)[:, :3],
         ]
         info = dict(
             links=s.radio.link.tolist(),
