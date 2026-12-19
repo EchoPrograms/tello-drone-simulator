@@ -27,6 +27,25 @@ Try the simulation examples in /lab/examples after checking the sensors. Use DDS
 
 The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Dock 1 uses simulated external tracking to land directly on the trunk. Contact can fail. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on ground truth, service coverage and timing.
 
+## Map the furnished apartment
+
+1. Run `./go2-lab --guest` or choose **Start host** in the Go2 tab.
+2. Choose **Go2 → LiDAR mapping and exploration → Load apartment**. Confirm to replace the saved room layout and reset the simulation. The 12 × 6 m apartment has a bedroom, lounge and study connected by two doorways.
+3. Choose **Explore** for autonomous motion. For manual mapping, choose **Map**, enable **Drive Go2** with **Ctrl+M**, then return to **Mapping** to watch the map. The first scan starts a new map. **Stop** saves it. **End** interrupts UI exploration.
+
+![Go2 exploring the furnished apartment with the measured occupancy grid below the scene](docs/go2-mapping.png)
+
+The guest uses SDK2 on loopback. To run from **Terminal**, enable LiDAR in Go2 and use one command at a time. Press **Ctrl+C** in the terminal to stop a shell-launched run.
+
+```sh
+python /lab/examples/map_rooms.py --output ~/manual-map
+python /lab/examples/explore.py --seconds 150 --output ~/world-map
+```
+
+The UI reads `~/world-map/map.png` from guest storage, also available at `sim-runs/robot/home/world-map/` on the workstation. Copy results before starting another run in the same directory. The compressed `world.npz` stores the observed 3D voxel centers in metres (`points_xyz`), robot track (`path_xy`), scan count (`scans`) and 10 cm grid (`occupancy[y,x]`, −1 unknown, 0 free, 100 occupied). Grid indices convert to metres with `origin_xy + cell_m * [x,y]` using a NumPy array for the indices.
+
+The guest pairs `rt/utlidar/cloud` with `rt/sportmodestate` within 35 ms. The simulated Sport pose provides ground truth. This is pose-assisted mapping without scan matching or loop closure. The guest receives no room geometry or predefined route. Explore turns to survey, scores unvisited viewpoints near unknown cells, checks footprint clearance and sends SDK2 Sport velocity requests. It stops when it runs out of reachable targets or simulated time, or sensor updates go stale. Low objects such as parked Tellos can fall below the obstacle band. Coverage and collision avoidance are not guaranteed. Use this example only in simulation.
+
 ## Smooth playback
 
 **View → Viewport pacing** defaults to **Automatic**. **Power saver** limits observer refresh to at most 30 FPS and backs off under sustained load. **Fixed** uses the configured render rate. First-person video keeps its own capture schedule. Check FPS and real-time factor together in Performance.

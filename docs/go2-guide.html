@@ -24,7 +24,7 @@ img{width:100%;display:block}small{display:block;font-size:9pt;color:#42555e;mar
 <tr><td>Operation</td><td>2 · Controls, motion programs and diagnostics</td></tr>
 <tr><td>Development</td><td>3 · Ubuntu, SSH and SDK2 &nbsp; 4 · Message contracts</td></tr>
 <tr><td>Physics</td><td>5 · Locomotion &nbsp; 6 · Flight and landing &nbsp; 7 · Sensors</td></tr>
-<tr><td>Validation</td><td>8 · Transfer checks, troubleshooting and sources</td></tr></table></section>
+<tr><td>Validation</td><td>8 · Transfer checks and sources &nbsp; 9 · Room mapping</td></tr></table></section>
 <section><h1>Operate the shared scene</h1>
 <p>The dog and aircraft share a simulation clock. Start on level ground with room to move. Use the status line to confirm the active target and motion before pressing a key.</p>
 <table><tr><th>Control</th><th>Behavior with default bindings</th></tr>
@@ -122,9 +122,19 @@ python experiment.py lo</pre>
 <p><a href="https://github.com/unitreerobotics/unitree_mujoco">Unitree MuJoCo</a> · 1eb6642 &nbsp; / &nbsp; <a href="https://github.com/unitreerobotics/unitree_sdk2_python">SDK2 Python</a> · 814556d<br>
 <a href="https://github.com/unitreerobotics/unitree_sdk2">Unitree SDK2 C++</a> · b7fec60 &nbsp; / &nbsp; <a href="https://www.unitree.com/L2/">L2 specifications</a> &nbsp; / &nbsp; <a href="https://pietronoah.github.io/cast/">CAST handstand research</a></p>
 <small>The local controller is independently optimized. CAST provides a research comparison. No CAST policy or proprietary firmware is bundled.</small></section>
+<section><h1>Map the apartment with LiDAR</h1>
+<p>Start the Ubuntu host in Go2. Open Go2 → LiDAR mapping and exploration. Choose Load apartment to replace the saved room and reset. Explore drives the robot for up to 150 simulated seconds. For manual control, choose Map, press Ctrl+M and return to Mapping. Stop saves the current map.</p>
+<img src="go2-mapping.png" alt="Overhead apartment view and the robot’s live occupancy map">
+<small>Blue shows the measured track, orange the route and red the robot. Light cells indicate free floor, dark cells obstacles and gray cells unknown space. Positive Y points up.</small>
+<h2>How the robot navigates</h2>
+<p>The guest pairs SDK2 clouds and Sport poses within 35 ms. It projects returns into a 10 cm voxel grid, estimates free floor along low rays and marks obstacles between 5.5 and 61 cm high. Explore surveys, selects reachable viewpoints and sends Sport Move commands. It knows no floor plan. The Sport pose comes from simulator ground truth, so localization drift and loop closure are outside this experiment.</p>
+<p>Watch for low objects, moving obstacles and missed gaps. A stopped run does not prove complete coverage. Stale scans interrupt exploration. Keep the example on the simulated guest.</p>
+<h2>Repeat an experiment in Terminal</h2>
+<pre>python /lab/examples/explore.py --seconds 90 --output ~/trial-1</pre>
+<p>Enable LiDAR first. Use Ctrl+C to stop a terminal run. The UI writes <code>map.png</code> and <code>world.npz</code> to <code>~/world-map</code> in Ubuntu. Save a copy between runs. The README describes the grid coordinates and array fields.</p></section>
 <script>
 document.querySelectorAll("section").forEach((p,i)=>{
 p.insertAdjacentHTML("afterbegin",'<header><b>Tello Lab &nbsp; / &nbsp; Go2 EDU</b><span>Operator and simulation guide</span></header>')
-p.insertAdjacentHTML("beforeend",'<footer><span>Linux workstation &nbsp; / &nbsp; December 2026</span><b>'+(i+1)+' &nbsp; / &nbsp; 8</b></footer>')
+p.insertAdjacentHTML("beforeend",'<footer><span>Linux workstation &nbsp; / &nbsp; December 2026</span><b>'+(i+1)+' &nbsp; / &nbsp; 9</b></footer>')
 })
 </script></html>

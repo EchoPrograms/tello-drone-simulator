@@ -76,7 +76,8 @@ class Hardware:
         self.surfaces = {
             m.geom(f"room_{i}_{k}").id
             for i, (k, _, _) in enumerate(self.world)
-            if k in ("Platform", "Table", "Chair", "Mat", "Obstacle")
+            if k in ("Platform", "Table", "Chair", "Mat", "Obstacle", "Sofa", "Cushion",
+                     "Bed", "Duvet", "Pillow", "Cabinet")
         }
         self.filters = Filter(a)
         self.floor_scale = 1

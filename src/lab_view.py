@@ -233,6 +233,14 @@ class Render:
         self.cam.distance = 5.4
         self.cam.azimuth = 122
         self.cam.elevation = -39
+        self.cutaway = {}
+        if c.get("room") == "Furnished apartment":
+            alpha = {"Wall": .26, "Ceiling": .015, "Light": .14}
+            for i in range(model.ngeom):
+                name = model.geom(i).name
+                kind = name.rsplit("_", 1)[-1]
+                if name.startswith("room_") and kind in alpha:
+                    self.cutaway[i] = alpha[kind]
         self.ready = [deque(maxlen=80) for _ in range(5)]
         self.prev = [None] * 5
         self.front = [None] * 5
@@ -336,6 +344,13 @@ class Render:
         r = self.renderer
         r.update_scene(self.data, self.cam, scene_option=self.options)
         r.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = self.c["quality"] == "Fine"
+        # Cut away the shell only in the observer scene. Optical sensors
+        # still see opaque partitions and LiDAR always hits the solid walls.
+        if self.cutaway:
+            for geom in r.scene.geoms[:r.scene.ngeom]:
+                if geom.objid in self.cutaway and geom.objtype == mj.mjtObj.mjOBJ_GEOM:
+                    geom.rgba[3] = self.cutaway[geom.objid]
+                    geom.transparent = 1
         camera = mj.mjv_averageCamera(*r.scene.camera)
         if self.light_background:
             self.lighten(r.scene, camera)

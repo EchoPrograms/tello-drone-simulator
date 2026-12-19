@@ -490,14 +490,14 @@ class Lab(W.QMainWindow):
 
     def remember_height(self, *_):
         tab = self.tabs.currentIndex()
-        if tab not in (2, 7, 8, 9):
+        if tab not in (2, 7, 8, 9, 10):
             self.prefs["graph_height" if tab == 1 else "bottom"] = self.split.sizes()[1]
 
     def tab_changed(self, i):
         h = self.split.height()
         bottom = (
             round(0.52 * h)
-            if i in (2,8,9)
+            if i in (2,8,9,10)
             else (self.prefs.get("bottom", 174) if i != 7 else 105)
         )
         if i == 1:
@@ -657,10 +657,11 @@ class Lab(W.QMainWindow):
                     act.setCheckable(True)
                     text = "Go2 " + mode
                     act.setShortcut(self.prefs.get("keys", {}).get(text, key))
-                    act.triggered.connect(lambda checked, m=mode: self.robot.halt() if m=="Stand" else e.post("go2",m))
+                    act.triggered.connect(lambda checked, m=mode: self.robot.command(m))
                     self.gaits[mode] = self.actions[text] = act
                 self.dog_menu.addSeparator()
                 self.dog_menu.addAction("Controls and sensors", lambda: self.tabs.setCurrentWidget(self.robot.tab))
+                self.dog_menu.addAction("LiDAR mapping and exploration", lambda: self.tabs.setCurrentWidget(self.robot.mapping.tab))
                 self.dog_menu.addAction("Ubuntu shell", self.robot.open_terminal)
                 self.dog_menu.addAction("Follow Go2", lambda: self.mode3.setCurrentText("Follow Go2"))
             menu = self.menuBar().addMenu(name)
@@ -862,6 +863,8 @@ class Lab(W.QMainWindow):
         self.reset()
 
     def reset(self):
+        if self.robot:
+            self.robot.mapping.stop()
         self.clear_controls()
         self.live()
         self.mat.setCurrentIndex(0)
@@ -906,6 +909,10 @@ class Lab(W.QMainWindow):
         self.mode3.setCurrentIndex(0)
         if self.renderer:
             cam = self.renderer.cam
+            if self.c.get("room") == "Furnished apartment":
+                cam.azimuth, cam.elevation, cam.distance = 90, -64, 11.5
+                cam.lookat[:] = [0, 0, .35]
+                return
             cam.lookat[:] = [0, 0, 0.23]
             cam.distance = 5.4
             cam.azimuth = 122
@@ -1081,7 +1088,7 @@ class Lab(W.QMainWindow):
             cv.line(img, (255, 45 + j * 75), (705, 45 + j * 75), (50, 77, 92))
             cv.line(img, (255 + j * 75, 45), (255 + j * 75, 495), (50, 77, 92))
         for k, p, b in config.obstacles(self.renderer.c):
-            if k != "Ceiling":
+            if k != "Ceiling" and not (k == "Wall" and p[2] - b[2] > 2):
                 cv.rectangle(img, project(p - b), project(p + b), (119, 102, 84), 2)
         if f.gait:
             p = f.q[35:38]
@@ -1250,6 +1257,11 @@ class Lab(W.QMainWindow):
             )
             if prior is not None:
                 self.renderer.cam = prior
+            if not self.review and self.c.get("room") == "Furnished apartment" and (
+                prior is None or getattr(self, "previous_room", None) != self.c["room"]
+            ):
+                self.home()
+            self.previous_room = self.renderer.c.get("room")
             if not self.review:
                 self.hist.clear()
             self.history_time = -1

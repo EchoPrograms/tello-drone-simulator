@@ -198,6 +198,8 @@ class Panel:
         )
         self.shell.layout().setStretch(1, 1)
         lab.tabs.addTab(self.shell, "Terminal")
+        from go2_mapping import Mapping
+        self.mapping = Mapping(self, column)
         lab.tabs.currentChanged.connect(self.tab_changed)
         if self.host_fd >= 0:
             os.set_inheritable(self.host_fd, False)
@@ -310,6 +312,8 @@ class Panel:
             self.mode.setCurrentIndex(0)
 
     def changed(self, index):
+        if self.mapping.exploring:
+            self.mapping.stop()
         self.stand()
         if index:
             if self.engine.manual:
@@ -324,12 +328,21 @@ class Panel:
         self.engine.post("go2", "Stand")
 
     def halt(self):
+        if self.mapping.exploring:
+            self.mapping.stop()
         if self.mode.currentIndex():
             self.mode.setCurrentIndex(0)
         else:
             self.stand()
 
+    def command(self, mode):
+        self.halt()
+        if mode != "Stand":
+            self.engine.post("go2", mode)
+
     def demo(self):
+        if self.mapping.exploring:
+            self.mapping.stop()
         mode = self.program.currentText()
         self.mode.setCurrentIndex(0)
         if mode == "Dock 1 (mocap)":
@@ -421,6 +434,8 @@ class Panel:
             self.open_shell.setEnabled(online)
             self.new_shell.setEnabled(online and self.terminal.proc is None)
         live = not self.lab.review and bool(f.gait)
+        if hasattr(self, "mapping"):
+            self.mapping.update(now, live)
         self.panel.setEnabled(live)
         self.drive.setEnabled(live)
         if self.guest.lidar is not None:
@@ -517,6 +532,7 @@ class Panel:
             publish(_capture(*args))
 
     def close(self):
+        self.mapping.close()
         self.sensor_lane.close()
         self.guest.stop.set()
         self.guest.join(1)
