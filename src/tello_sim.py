@@ -95,10 +95,19 @@ def scene(starts,c=None):
             """)
             motors.append(f'<motor site="{name}" gear="0 0 1 0 0 {spin}" ctrlrange="0 .42"/>')
         bodies.append("</body>")
-    floor_extent = "4 4 .1"
-    if c and c.get("room") == "Furnished apartment":
-        w, d, _ = c["dimensions"]
-        floor_extent = f"{w/2} {d/2} .1"
+    slabs = c.get("footprint") if c else None
+    if slabs:
+        ground = "".join(
+            f'<geom name="slab_{i}" group="3" type="box" pos="{(a+u)/2} {(b+v)/2} -.05" '
+            f'size="{(u-a)/2} {(v-b)/2} .05" {base}/>'
+            for i,(a,b,u,v) in enumerate(slabs)
+        )
+    else:
+        floor_extent = "4 4 .1"
+        if c and c.get("room") == "Furnished apartment":
+            w, d, _ = c["dimensions"]
+            floor_extent = f"{w/2} {d/2} .1"
+        ground = f'<geom group="3" type="plane" size="{floor_extent}" {base}/>'
     xml = f"""
     <mujoco model="Tello EDU formation lab">
       <option timestep="{1/c['physics_hz'] if c else .002}"/>
@@ -119,7 +128,7 @@ def scene(starts,c=None):
         <light name="ceiling" pos="-.45 .4 3.2" dir=".12 -.1 -1" cutoff="54" exponent="1" attenuation="1 0 .015" castshadow="true"/>
         <light name="daylight" pos="3 1.5 3" dir="-1 -.38 -1" directional="true" castshadow="true"/>
         <light pos="1 0 0" dir="-.5 0 1" directional="true" castshadow="false" diffuse=".46 .45 .43" specular=".12 .12 .12"/>
-        <geom group="3" type="plane" size="{floor_extent}" {base}/>
+        {ground}
         <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .01" pos="0 0 -.009" rgba=".06 .06 .06 1"/>
         <geom group="3" name="pad_surface" type="mesh" mesh="artwork" pos="0 0 .002" material="Original" contype="0" conaffinity="0"/>
         {lab_config.geometry(c)}
@@ -210,6 +219,8 @@ class SimFlight:
         mode = "perfect" if defaults.get("profile") == "Perfect" else "realistic"
         self.configure_position(getattr(args,"position",mode),getattr(args,"hfov",vision.DEFAULT_HFOV))
         self.floor_ids = {self.model.geom("m12").id, 0}
+        for i in range(len(defaults.get("footprint", []))):
+            self.floor_ids.add(self.model.geom(f"slab_{i}").id)
         if self.dog:
             self.floor_ids.update(self.dog.back)
         if self.config:

@@ -30,7 +30,7 @@ The official Unitree model and SDK2 message types support joint control, state f
 ## Map the furnished apartment
 
 1. Run `./go2-lab` and choose **Go2 → Start host**. No robot or physical network is required. If the previous host is running, save your work and choose **Stop host** then **Start host** once to load the new bridge.
-2. Choose **Go2 → LiDAR mapping and exploration → Load apartment**. Confirm to replace the saved room layout and reset the simulation. The 14 × 10 m layout connects a lounge, kitchen, bathroom, bedroom, study and dining room through staggered doorways.
+2. Choose **Go2 → LiDAR mapping and exploration → Load apartment**. Confirm to replace the saved room layout and reset the simulation. The apartment fits inside 14 × 10 m. A lounge with a projecting seating bay opens onto the kitchen and two offset halls. The west hall serves the bedroom and bathroom. The east hall serves the study and dining room. Reload this preset to replace an older rectangular layout.
 3. Choose **Explore** for autonomous motion. For manual mapping, choose **Map**, enable **Drive Go2** with **Ctrl+M**, then return to **Mapping** to watch the map. The first scan starts a new map. **Stop** saves it. **End** interrupts UI exploration.
 
 ![Go2 exploring the furnished apartment with the measured occupancy grid below the scene](docs/go2-mapping.png)

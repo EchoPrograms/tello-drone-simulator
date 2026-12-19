@@ -2,7 +2,7 @@
 
 import json, shlex, copy
 from PySide6 import QtWidgets as W, QtGui as G, QtCore as Q
-from lab_config import ROOMS, OBJECTS, validate, room, defaults
+from lab_config import ROOMS, OBJECTS, validate, room, defaults, exterior
 from lab_study import revision, options
 from tello_paths import RUNS, repository
 
@@ -210,7 +210,15 @@ class Plan(W.QWidget):
         p.translate(self.width() / 2, self.height() / 2)
         p.scale(self.scale, -self.scale)
         p.setPen(G.QPen(G.QColor("#698290"), 0.025))
-        p.drawRect(Q.QRectF(-w / 2, -h / 2, w, h))
+        footprint = self.data.get("footprint")
+        if footprint:
+            for x,y,u,v in footprint:
+                p.fillRect(Q.QRectF(x,y,u-x,v-y), G.QColor("#1c2a34"))
+            p.setPen(G.QPen(G.QColor("#a7b6c0"), .06))
+            for axis,at,lo,hi in exterior(footprint):
+                p.drawLine(Q.QLineF(lo,at,hi,at) if axis else Q.QLineF(at,lo,at,hi))
+        else:
+            p.drawRect(Q.QRectF(-w / 2, -h / 2, w, h))
         p.fillRect(Q.QRectF(-1.5, -1.5, 3, 3), G.QColor("#244352"))
         for i, o in enumerate(self.data["objects"]):
             a, b, _ = o["size"]
@@ -228,8 +236,17 @@ class Plan(W.QWidget):
             (self.height() / 2 - e.position().y()) / self.scale,
         ]
 
+    def inside(self, x, y):
+        sections = self.data.get("footprint")
+        return not sections or any(a <= x <= u and b <= y <= v for a,b,u,v in sections)
+
     def mousePressEvent(self, e):
         x, y = self.point(e)
+        if not self.inside(x, y):
+            self.selected = -1
+            self.change()
+            self.update()
+            return
         items = self.data["objects"]
         self.selected = next(
             (
@@ -262,6 +279,8 @@ class Plan(W.QWidget):
     def mouseMoveEvent(self, e):
         if self.selected >= 0:
             x, y = self.point(e)
+            if not self.inside(x, y):
+                return
             self.data["objects"][self.selected].update(x=round(x, 2), y=round(y, 2))
             self.change()
             self.update()

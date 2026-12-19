@@ -32,61 +32,93 @@ OBJECTS = {
 }
 
 
+# Disjoint floor rectangles, west/south/east/north in metres. Shared edges
+# are open unless a partition is explicitly placed across them.
+APARTMENT = [
+    [-2.35, -4.2, 2.35, 3.0],   # living room
+    [-1.65, -5, 1.3, -4.2],     # projecting seating bay
+    [-1.15, 3, 2.35, 5],        # kitchen
+    [-6.25, .25, -2.35, 2.15],  # west hall
+    [-7, -4.2, -3.55, .25],     # bedroom
+    [-6.25, 2.15, -3.65, 4.7],  # bath
+    [2.35, .4, 6.15, 2.6],      # east gallery
+    [3.4, 2.6, 7, 4.95],        # dining room
+    [3.8, -3.35, 6.95, .4],     # study
+]
+
+
+def exterior(rectangles):
+    """Cancel shared edges, including partial overlaps at hall junctions."""
+    for axis in (0, 1):
+        cuts = {}
+        for rect in rectangles:
+            for at in (rect[axis], rect[axis+2]):
+                ends = cuts.setdefault(at, set())
+                ends.symmetric_difference_update((rect[1-axis], rect[3-axis]))
+        for at, ends in cuts.items():
+            edges = sorted(ends)
+            for lo, hi in zip(edges[::2], edges[1::2]):
+                yield axis, at, lo, hi
+
+
 def apartment():
-    """Six rooms around an offset passage, with clear openings and solid headers."""
+    """Private rooms open onto halls on either side of the living room."""
     items = []
 
     def put(kind, x, y, z=0, size=None):
         items.append(dict(kind=kind, x=x, y=y, z=z, size=list(size or OBJECTS[kind])))
 
-    def divide(x, low, high, gap, width=1.65):
-        a, b = gap-width/2, gap+width/2
-        for left, right in ((low, a), (b, high)):
-            put("Wall", x, (left+right)/2, size=(.12, right-left, 2.8))
-        put("Wall", x, gap, 2.15, (.12, width, .65))
+    def doorway(axis, at, low, high, center, width):
+        start, end = center-width/2, center+width/2
+        for a,b,z in ((low,start,0), (start,end,2.15), (end,high,0)):
+            pos = [at, (a+b)/2]
+            size = [.12, b-a]
+            if axis == 1:
+                pos.reverse()
+                size.reverse()
+            put("Wall", *pos, z, (*size, 2.8-z))
 
-    # West bedroom and bathroom, central lounge and kitchen, east study
-    # and dining room. Staggered openings prevent line-of-sight shortcuts.
-    for x in (-2.35, 2.35):
-        divide(x, -5, 2.6, 1.48, 1.8)
-        divide(x, 2.6, 5, 3.67)
-    for x, left, right, gap in ((-4.6,-7,-2.35,-4.65),(0,-2.35,2.35,.12),(4.6,2.35,7,4.82)):
-        for a,b in ((left,gap-.78),(gap+.78,right)):
-            put("Wall", (a+b)/2, 2.6, size=(b-a,.12,2.8))
-        put("Wall",gap,2.6,2.15,(1.56,.12,.65))
-        put("Light", x, -.7, 2.70, (.85, .4, .055))
-    put("Bed",-5.76,-3.55)
-    put("Table",-4.57,-4.2,size=(.52,.56,.5))
-    put("Cabinet",-3.13,-4.61,size=(1.36,.62,2.15))
-    put("Cabinet",-6.55,.35,size=(.61,2.2,1.85))
-    put("Wall",-4,-1.72,size=(2.5,.11,2.35))
-    put("Chair",-3.17,-1.29)
-    put("Cabinet",-5.77,4.54,size=(1.9,.68,.86))
-    put("Platform",-6.45,3.4,size=(.86,1.18,.48))
-    put("Window",-5.95,4.12,.48,(.045,1.26,1.49))
-    put("Sofa",-.54,-4.31,size=(2.75,.95,.46))
-    put("Table",-.6,-3.06,size=(1.37,.64,.39))
-    put("Chair",1.55,-3.54)
-    put("Cabinet",1.81,-1.95,size=(.72,.48,1.46))
-    put("Cabinet",-.22,4.62,size=(3.72,.64,.89))
-    put("Cabinet",-1.85,3.05,size=(.72,.68,2.06))
-    put("Table",5.74,-4.29,size=(2.08,.87,.76))
-    put("Chair",5.56,-3.36)
-    put("Cabinet",3.08,-4.61,size=(1.17,.55,1.89))
-    put("Wall",4.72,-1.66,size=(.13,2.62,2.21))
-    put("Cabinet",6.51,-.97,size=(.66,1.93,1.61))
-    put("Table",6.19,3.83,size=(1.14,1.45,.77))
+    doorway(0, -2.35, .25, 2.15, 1.23, 1.55)
+    doorway(0, 2.35, .4, 2.6, 1.48, 1.8)
+    doorway(1, .25, -6.25, -3.55, -4.7, 1.38)
+    doorway(1, 2.15, -6.25, -3.65, -5.2, 1.32)
+    doorway(1, .4, 3.8, 6.15, 5.2, 1.48)
+    doorway(1, 2.6, 3.4, 6.15, 4.49, 1.65)
+    doorway(1, 3, -1.15, 2.35, .27, 2.16)
+
+    # Leave the mat, hallway turns and door approaches clear.
+    put("Sofa", -.18, -4.42, size=(2.64,.91,.46))
+    put("Table", -.3, -3.06, size=(1.37,.64,.39))
+    put("Chair", 1.62, -3.54)
+    put("Cabinet", 1.86, -1.95, size=(.72,.48,1.46))
+    put("Cabinet", .63, 4.6, size=(3.24,.64,.89))
+    put("Cabinet", 1.91, 3.73, size=(.72,.9,2.06))
+    put("Bed", -5.76, -2.93)
+    put("Table", -4.57, -3.65, size=(.52,.56,.5))
+    put("Cabinet", -6.55, -.73, size=(.61,1.54,1.85))
+    put("Cabinet", -4.02, -2.1, size=(.64,1.85,2.15))
+    put("Cabinet", -4.76, 4.29, size=(1.9,.64,.86))
+    put("Platform", -4.14, 2.96, size=(.76,1.18,.48))
+    put("Window", -4.56, 2.92, .48, (.045,1.26,1.49))
+    put("Table", 5.7, -2.8, size=(2.08,.87,.76))
+    put("Chair", 5.56, -1.95)
+    put("Cabinet", 4.23, -1.89, size=(.6,1.95,1.89))
+    put("Cabinet", 6.5, -.78, size=(.66,1.7,1.61))
+    put("Table", 6.15, 3.83, size=(1.14,1.45,.77))
     for y in (3.4,4.21):
-        put("Chair",5.33,y)
-    for side in (-1,1):
-        for y in (1.46,-3.62):
-            put("Window",side*6.95,y,.85,(.035,1.4,1.5))
+        put("Chair", 5.23, y)
+    for x,y in ((-5.1,-1.5),(.1,-.5),(5.1,1.5)):
+        put("Light", x, y, 2.7, (.85,.4,.055))
+    for x,y in ((-6.92,-2.62),(-6.17,3.52),(6.92,3.82),(6.87,-2.37),(-2.27,-2.43)):
+        put("Window", x, y, .85, (.035,1.4,1.5))
+    put("Window", -.18, -4.92, .95, (2.35,.035,1.36))
     return items
 
 
 def room(name):
     if name == "Furnished apartment":
-        return dict(room=name, dimensions=ROOMS[name].copy(), objects=apartment())
+        return dict(room=name, dimensions=ROOMS[name].copy(), objects=apartment(),
+                    footprint=[rect.copy() for rect in APARTMENT])
 
     objects = []
     kinds = {
@@ -107,7 +139,7 @@ def room(name):
                     size=OBJECTS[kind],
                 )
             )
-    return dict(room=name, dimensions=ROOMS[name].copy(), objects=objects)
+    return dict(room=name, dimensions=ROOMS[name].copy(), objects=objects, footprint=[])
 
 
 def defaults(colors):
@@ -251,6 +283,15 @@ def validate(c):
     check(w, 3.2, 100)
     check(d, 3.2, 100)
     check(h, 1.5, 20)
+    rects = c.get("footprint", [])
+    for i, (x0,y0,x1,y1) in enumerate(rects):
+        check(x0, -w/2, w/2)
+        check(x1, x0+.01, w/2)
+        check(y0, -d/2, d/2)
+        check(y1, y0+.01, d/2)
+        for a,b,u,v in rects[:i]:
+            if max(x0,a) < min(x1,u) and max(y0,b) < min(y1,v):
+                raise ValueError("Overlapping floor sections")
     for o in c["objects"]:
         if o["kind"] not in OBJECTS or len(o["size"]) != 3:
             raise ValueError("Invalid object")
@@ -278,10 +319,15 @@ def obstacles(c):
     def add(kind, pos, size):
         result.append((kind, np.array(pos, float), np.array(size, float) / 2))
 
-    for sign in [-1, 1]:
-        add("Wall", [sign * w / 2, 0, h / 2], [0.06, d, h])
-        add("Wall", [0, sign * d / 2, h / 2], [w, 0.06, h])
-    add("Ceiling", [0, 0, h], [w, d, 0.05])
+    rects = c.get("footprint") or [[-w/2,-d/2,w/2,d/2]]
+    for axis, at, lo, hi in exterior(rects):
+        pos, size = [at,(lo+hi)/2], [.06, hi-lo]
+        if axis:
+            pos.reverse()
+            size.reverse()
+        add("Wall", [*pos,h/2], [*size,h])
+    for a,b,u,v in rects:
+        add("Ceiling", [(a+u)/2,(b+v)/2,h], [u-a,v-b,.05])
     for o in c["objects"]:
         x, y, z = (o[k] for k in "xyz")
         a, b, t = o["size"]

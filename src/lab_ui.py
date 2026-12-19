@@ -1089,6 +1089,9 @@ class Lab(W.QMainWindow):
             return np.clip(xy, -3000, 3000).astype(np.int32), np.ones(xy.shape[:-1], bool)
 
         project.batch = batch
+        for a,b,u,v in self.renderer.c.get("footprint", []):
+            cv.rectangle(img, project((a,b)), project((u,v)),
+                         (239,241,242) if light else (34,45,55), -1)
         cv.rectangle(img, project((-1.5, 1.5)), project((1.5, -1.5)), (26, 49, 62), -1)
         for j in range(7):
             z = (j - 3) * .5

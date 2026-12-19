@@ -123,8 +123,8 @@ python experiment.py lo</pre>
 <a href="https://github.com/unitreerobotics/unitree_sdk2">Unitree SDK2 C++</a> · b7fec60 &nbsp; / &nbsp; <a href="https://www.unitree.com/L2/">L2 specifications</a> &nbsp; / &nbsp; <a href="https://pietronoah.github.io/cast/">CAST handstand research</a></p>
 <small>The local controller is independently optimized. CAST provides a research comparison. No CAST policy or proprietary firmware is bundled.</small></section>
 <section><h1>Map the apartment with LiDAR</h1>
-<p>Start the Ubuntu host in Go2. Open Go2 → LiDAR mapping and exploration. Choose Load apartment to replace the saved room and reset. Explore drives the robot for up to 150 simulated seconds. For manual control, choose Map, press Ctrl+M and return to Mapping. Stop saves the current map.</p>
-<img src="go2-mapping.png" alt="Overhead apartment view and the robot’s live occupancy map">
+<p>Start the Ubuntu host in Go2. Open Go2 → LiDAR mapping and exploration. Load apartment resets the scene with six rooms and two offset halls. Explore drives the robot for up to 150 simulated seconds. For manual control, choose Map, press Ctrl+M and return to Mapping. Stop saves the current map.</p>
+<img src="go2-mapping.png" alt="Irregular apartment and a live comparison of estimated and reference paths">
 <small>Blue shows SLAM, violet leg odometry, green a loop closure and orange the route. Pose comparison adds the reference path in Lab only. The drift allowance is a heuristic.</small>
 <h2>How the robot navigates</h2>
 <p>IMU and stance estimates compensate for motion during a scan. KISS-ICP 1.2.3 registers returns. GTSAM 4.2 adjusts keyframes after a verified revisit. Explore selects viewpoints on a 10 cm grid and sends SDK2 Move commands. The guest receives no true pose or floor plan.</p>

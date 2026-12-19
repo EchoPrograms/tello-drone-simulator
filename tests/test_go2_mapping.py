@@ -69,6 +69,14 @@ class MappingTests(unittest.TestCase):
         s = SimFlight(None, NS(config=config, seed=42, cycles=1,
                                position="perfect", starts=LAUNCH_X_CM))
         s.sleep(.6)
+        # The spaces between wings must be open in MuJoCo too. A hidden
+        # rectangular floor or ceiling would create false LiDAR returns.
+        import mujoco as mj
+        for x, y in [(-3.,-2.), (3.,-2.), (2.8,4.), (-2.5,4.)]:
+            distance = mj.mj_ray(s.model, s.data, np.array([x,y,4.]),
+                                 np.array([0.,0.,-1.]), None, True, -1,
+                                 np.empty(1, dtype=np.int32))
+            self.assertLess(distance, 0.)
         pos = s.data.body("base_link").xpos.copy()
         w = World(pos)
         for _ in range(5):
@@ -160,3 +168,30 @@ class MappingTests(unittest.TestCase):
             panel.keys.clear()
             Panel.control(panel, 2.)
             panel.stand.assert_called_once()
+
+    def test_apartment_has_connected_rooms_and_open_exterior_recesses(self):
+        import cv2
+        room = lab_config.room("Furnished apartment")
+        # Rasterize physical walls and furniture at 5 cm, then allow 40 cm
+        # in all directions around the base for turns and stance changes.
+        clear = np.ones((221, 301), np.uint8)
+        def pixel(x, y):
+            return round(150 + 20*x), round(110 + 20*y)
+        for kind, center, half in lab_config.obstacles(room):
+            if center[2]-half[2] < .6:
+                cv2.rectangle(clear, pixel(*(center-half)[:2]), pixel(*(center+half)[:2]), 0, -1)
+        mask = (cv2.distanceTransform(clear, cv2.DIST_L2, 5) >= 8).astype(np.uint8)
+        _, regions = cv2.connectedComponents(mask, connectivity=4)
+        def area(x,y):
+            u,v = pixel(x,y)
+            return regions[v,u]
+        living = area(-1, 1.5)
+        self.assertGreater(living, 0)
+        for point in [(-5, -1), (-5.2, 3.2), (0, 3.75), (4.4, 3.85), (5.1, -.9)]:
+            self.assertEqual(area(*point), living, point)
+        for point in [(-3,-2), (3,-2), (2.8,4), (-2.5,4)]:
+            self.assertNotEqual(area(*point), living)
+            self.assertFalse(any(x <= point[0] <= u and y <= point[1] <= v
+                                 for x,y,u,v in room["footprint"]))
+        room.update(lab_config.room("Laboratory"))
+        self.assertFalse(room["footprint"])
