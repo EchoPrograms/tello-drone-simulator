@@ -240,6 +240,10 @@ class Hardware:
         )
         if hasattr(s.damage, "guard_load"):
             self.guard[:] = np.maximum(self.guard, s.damage.guard_load)
+        # A departed guard cannot rub the rotor or obstruct its flow.
+        for part in s.fragments:
+            if part < 20:
+                self.guard.flat[part] = 0.
         # Relative airspeed in fuselage coordinates.
         local = np.einsum("nji,nj->ni", R, a.local_wind - s.rates[:, :3])
         body = -0.00006 * s.rates[:, 3:] * abs(s.rates[:, 3:])

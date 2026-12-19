@@ -315,7 +315,8 @@ class Link:
             if s.flying[i] and s.radio.receive(i, self.now, kind):
                 self.log(i, "keepalive")
         elif kind == "sticks" and s.flying[i] and s.radio.receive(i, self.now, kind):
-            s.viewer.pilot.apply(i, *data)
+            if getattr(s.viewer, "manual", False):
+                s.viewer.pilot.apply(i, *data)
 
     def turn(self, req):
         # The companion movement CSV has two 90 degree turns, sampled at 2 Hz.

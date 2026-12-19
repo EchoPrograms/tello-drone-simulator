@@ -25,7 +25,7 @@ MODES = {
 }
 
 
-def assemble(xml, files):
+def assemble(xml, files, fragments=()):
     """Keep the aircraft first in the joint, body and actuator arrays."""
     world = ET.fromstring(xml)
     dog = ET.parse(MODEL / "go2.xml").getroot()
@@ -84,6 +84,9 @@ def assemble(xml, files):
             rgba="0 0 0 0",
         )
     world.append(sensors)
+    if fragments:
+        from tello_fracture import separate
+        separate(world.find("worldbody"), fragments)
     return mj.MjModel.from_xml_string(
         ET.tostring(world, encoding="unicode"), assets=files
     )
@@ -125,22 +128,27 @@ class Go2:
         self.acc_lp = np.array([0., 0., 9.81])
         self.noise = np.random.default_rng(534).normal(size=(8192, 36))
         self.gyro_bias = np.array([.0005, -.0004, .0016])
+        self.bind(model, data)
+        for motor, q in zip(self.motors, [0, .89, -1.78]*4):
+            data.qpos[model.jnt_qposadr[model.actuator_trnid[motor, 0]]] = q
+        self.external = None
+        self.dt = model.opt.timestep
+        self._command, self._state = LowCmd(), LowState()
+        self._state_dirty = self._command_dirty = True
+        self.crc = PackedCRC()
+        self.controller = None
+        for msg in (self._command, self._state):
+            msg.head = [0xFE, 0xEF]
+            msg.level_flag = 0xFF
+
+    def bind(self, model, data):
+        """Refresh handles after structural changes without resetting the dog."""
         self.back = set(
             np.flatnonzero(
                 (model.geom_bodyid == model.body("base_link").id)
                 & (model.geom_contype == 2)
             )
         )
-        self.external = None
-        self.dt = model.opt.timestep
-        self._command, self._state = LowCmd(), LowState()
-        self._state_dirty = self._command_dirty = True
-        self.crc = PackedCRC()
-        # Experiments may supply a synchronous LowState_ -> LowCmd_ callable.
-        self.controller = None
-        for msg in (self._command, self._state):
-            msg.head = [0xFE, 0xEF]
-            msg.level_flag = 0xFF
         # The SDK orders legs FR, FL, RR, RL. MJCF body order differs.
         names = [
             leg + "_" + joint
@@ -148,8 +156,6 @@ class Go2:
             for joint in ("hip", "thigh", "calf")
         ]
         self.motors = [model.actuator(k).id for k in names]
-        for k, q in zip(names, [0, 0.89, -1.78] * 4):
-            data.joint(k + "_joint").qpos[0] = q
         self.sensors = {
             s.name: data.sensor(s.name).data
             for s in (model.sensor(i) for i in range(model.nsensor))

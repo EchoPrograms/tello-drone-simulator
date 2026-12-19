@@ -165,6 +165,7 @@ class Recorder:
                     s.data.ctrl.tolist(),
                     s.damage.damaged.tolist(),
                     s.mapped.tolist(),
+                    *([s.fragments] if s.fragments else []),
                 ],
                 separators=(",", ":"),
             )
@@ -309,6 +310,12 @@ def replay(path, sim, window=None):
             if window and previous is not None:
                 time.sleep(max(0, min(0.25, t - previous) / window.speed))
             previous = t
+            fragments = tuple(flags[1]) if len(flags)>1 else ()
+            if fragments != sim.fragments:
+                if not sim.dog:
+                    raise ValueError("Replay this recording in the Go2 simulator")
+                from tello_fracture import rebuild
+                rebuild(sim,fragments)
             sim.data.time = t
             sim.phase = "Replay / " + phase
             sim.data.qpos[:] = qpos

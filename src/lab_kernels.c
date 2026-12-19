@@ -135,11 +135,13 @@ static PyObject *motors(PyObject *self, PyObject *args) {
 // Only filter the completed solver manifold for the damage model. Preserve
 // contact order, duplicates and the strided layout of mjContact.geom.
 static PyObject *contacts(PyObject *self, PyObject *args) {
-    PyArrayObject *ids, *pairs;
+    PyArrayObject *ids, *pairs, *always = NULL, *address = NULL, *dim = NULL, *forces = NULL;
     PyObject *a, *b;
     double decay, slip;
-    if (!PyArg_ParseTuple(args, "O!O!OOdd", &PyArray_Type, &ids, &PyArray_Type,
-                          &pairs, &a, &b, &decay, &slip)) return NULL;
+    if (!PyArg_ParseTuple(args, "O!O!OOdd|O!O!O!O!", &PyArray_Type, &ids, &PyArray_Type,
+                          &pairs, &a, &b, &decay, &slip, &PyArray_Type, &always,
+                          &PyArray_Type, &address, &PyArray_Type, &dim,
+                          &PyArray_Type, &forces)) return NULL;
     double *impulse = array(a, NPY_DOUBLE, 20, 1);
     double *rubbing = array(b, NPY_DOUBLE, 20, 1);
     if (!impulse || !rubbing || PyArray_NDIM(ids) != 2 ||
@@ -148,6 +150,21 @@ static PyObject *contacts(PyObject *self, PyObject *args) {
         PyArray_NDIM(pairs) != 2 || PyArray_DIM(pairs, 0) != PyArray_DIM(pairs, 1) ||
         PyArray_TYPE(pairs) != NPY_BOOL) return invalid();
     npy_intp size = PyArray_DIM(pairs, 0);
+    // Optional post-solver load filter for 3D pyramidal contacts only.
+    if (always) {
+        if (!address || !dim || !forces || PyArray_NDIM(always) != 2 ||
+            PyArray_DIM(always, 0) != size || PyArray_DIM(always, 1) != size ||
+            PyArray_TYPE(always) != NPY_BOOL || PyArray_NDIM(forces) != 1 ||
+            PyArray_TYPE(forces) != NPY_DOUBLE || !PyArray_ISALIGNED(forces) ||
+            !PyArray_ISNOTSWAPPED(forces)) return invalid();
+        PyArrayObject *fields[] = {address, dim};
+        for (int t = 0; t < 2; t++) {
+            PyArrayObject *field = fields[t];
+            if (PyArray_NDIM(field) != 1 || PyArray_DIM(field, 0) != PyArray_DIM(ids, 0) ||
+                PyArray_TYPE(field) != NPY_INT32 || !PyArray_ISALIGNED(field) ||
+                !PyArray_ISNOTSWAPPED(field)) return invalid();
+        }
+    }
     PyObject *indices = PyList_New(0);
     if (!indices) return NULL;
     for (npy_intp k = 0; k < PyArray_DIM(ids, 0); ++k) {
@@ -160,6 +177,19 @@ static PyObject *contacts(PyObject *self, PyObject *args) {
             return invalid();
         }
         if (*(npy_bool *)PyArray_GETPTR2(pairs, i, j)) {
+            if (always && !*(npy_bool *)PyArray_GETPTR2(always, i, j) &&
+                *(npy_int32 *)PyArray_GETPTR1(dim,k) == 3) {
+                npy_intp start = *(npy_int32 *)PyArray_GETPTR1(address,k);
+                if (start < 0) continue;
+                if (start > PyArray_DIM(forces,0) - 4) {
+                    Py_DECREF(indices);
+                    return invalid();
+                }
+                double normal = 0;
+                for (int n=0; n<4; n++)
+                    normal += *(double *)PyArray_GETPTR1(forces,start+n);
+                if (normal <= .45) continue;
+            }
             PyObject *index = PyLong_FromSsize_t(k);
             if (!index || PyList_Append(indices, index) < 0) {
                 Py_XDECREF(index);

@@ -274,6 +274,12 @@ class Lab(W.QMainWindow):
 
         self.which = combo([])
         self.which.currentIndexChanged.connect(self.select_aircraft)
+        self.flight_speed = combo(["0.5", "1", "1.5", "2", "3", "4", "5", "6", "7", "8"], "1.5")
+        self.flight_speed.setAccessibleName("Manual flight speed in metres per second")
+        self.flight_speed.setToolTip("Horizontal speed request at full stick. Higher settings allow steeper banks.")
+        self.flight_speed.setCurrentText(str(self.prefs.get("manual_speed", "1.5")))
+        e.manual_speed = float(self.flight_speed.currentText())
+        self.flight_speed.currentTextChanged.connect(self.set_flight_speed)
         self.inspect = Readings(["Signal", "Reading"], 10)
         self.inspect.horizontalHeader().hide()
         self.inspect.setFixedHeight(224)
@@ -289,6 +295,7 @@ class Lab(W.QMainWindow):
         self.right = column(
             self.hint(title("Aircraft"), "Next drone"),
             self.which,
+            row("Manual speed", self.flight_speed, "m/s"),
             self.inspect,
             row(self.linkbtn, self.cutbtn),
             self.hint(title("Camera"), "Camera mode"),
@@ -988,6 +995,22 @@ class Lab(W.QMainWindow):
         self.keys.clear()
         self.engine.pilot_input = (max(0, index), (0., 0., 0., 0.))
 
+    @staticmethod
+    def aircraft_state(f, index):
+        lost = [p for p in f.fragments if p%20//4 == index]
+        if any(p >= 20 for p in lost):
+            return "Arm broken"
+        if f.damage[index]:
+            return "Motor jam"
+        if lost:
+            return "Guard broken"
+        return f.reason[index] or ("Flying" if f.flying[index] else "Ground")
+
+    def set_flight_speed(self, text):
+        self.engine.manual_speed = float(text)
+        self.prefs["manual_speed"] = text
+        self.viewport.setFocus()
+
     def clear_controls(self):
         self.keys.clear()
         self.engine.pilot_input = (self.engine.index, (0., 0., 0., 0.))
@@ -1447,7 +1470,7 @@ class Lab(W.QMainWindow):
             ("Error", err),
             ("Radio", f"{f.rssi[i]:.0f} dBm   {m[14]:.0f} ms"),
             ("Closest", f"{m[17] * 100:.1f} cm"),
-            ("State", f.reason[i] or ("Flying" if f.flying[i] else "Ground")),
+            ("State", self.aircraft_state(f,i)),
         ]
         data[0] = ("Charge", f"{f.battery[i]:.1%}")
         data[6] = ("Signal", f"{f.rssi[i]:.0f} dBm" if f.links[i] else "Offline")
@@ -1458,9 +1481,7 @@ class Lab(W.QMainWindow):
         if tab == 0:
             for j in range(5):
                 metrics = f.metrics[j]
-                state = f.reason[j] or (
-                    "Damaged" if f.damage[j] else "Flying" if f.flying[j] else "Ground"
-                )
+                state = self.aircraft_state(f,j)
                 self.fleet.update_row(
                     j,
                     [

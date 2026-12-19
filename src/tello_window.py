@@ -128,6 +128,7 @@ class Window:
             self.sim = sim
             self.apply_mat()
             self.blades = Blades(sim.model)
+            self.blade_model = sim.model
         self.reset_requested = False
         self.active = True
         self.stop = self.paused = False
@@ -342,6 +343,9 @@ class Window:
         sim = self.sim
         if self.focus is not None:
             self.camera.lookat[:] = sim.xyz[self.focus]
+        if self.blade_model is not sim.model:
+            self.blades = Blades(sim.model)
+            self.blade_model = sim.model
         self.blades.update(sim.data)
         mj.mjv_updateScene(sim.model,sim.data,self.options,None,self.camera,mj.mjtCatBit.mjCAT_ALL,self.scene)
         if self.ghosts:

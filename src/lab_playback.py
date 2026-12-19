@@ -31,6 +31,7 @@ class Playback:
             ),
         )
         self.base = snapshot(self.sim)
+        self.models = {(): self.sim.model}
 
         def lines(name):
             with (self.path / name).open() as stream:
@@ -104,7 +105,7 @@ class Playback:
         import copy
 
         f = copy.copy(self.base)
-        t, mat, phase, q, est, rot, bat, flying, ctrl, damage, mapped = self.frames[j]
+        t, mat, phase, q, est, rot, bat, flying, ctrl, damage, mapped, *extra = self.frames[j]
         f.t = t
         f.mat = mat
         f.phase = phase
@@ -120,6 +121,12 @@ class Playback:
         f.track = [copy.copy(a) for a in f.track]
         if len(self.tools[j]) > 7:
             info = self.tools[j][7]
+            parts = tuple(extra[0]) if extra else ()
+            if parts not in self.models:
+                from tello_sim import scene
+                self.models[parts] = scene(self.sim.starts,self.config,parts)
+            f.fragments = parts
+            f.model = self.models[parts]
             for key in ("links", "lost", "reason", "drops", "guard", "bent"):
                 setattr(f, key, np.array(info[key]))
             for tr, details in zip(f.track, info["tracking"]):
@@ -135,13 +142,25 @@ class Playback:
         )
         if not out.isOpened():
             raise ValueError("MP4 encoder unavailable")
+        original = renderer
         history = []
         try:
             for j in range(self.n):
                 f = self.get(j, False)
                 history.append(f)
+                if renderer.model is not f.model:
+                    from lab_view import Render
+                    if renderer is not original:
+                        renderer.close()
+                        renderer = original
+                    if renderer.model is not f.model:
+                        renderer = Render(f.model, self.config)
+                        renderer.cam = original.cam
+                        renderer.light_background = original.light_background
                 renderer.load(f)
                 img, project = renderer.view(f)
                 out.write(overlay(img, f, project, history[-80:], flags, 0)[:, :, ::-1])
         finally:
             out.release()
+            if renderer is not original:
+                renderer.close()

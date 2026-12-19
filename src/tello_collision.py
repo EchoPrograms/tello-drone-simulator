@@ -11,10 +11,7 @@ class RotorDamage:
     CUTOFF_DELAY = 0.24  # seconds before the ESCs disarm after a jam
 
     def __init__(self, model):
-        self.rotor = np.full(model.ngeom, -1, dtype=int)
-        for i in range(5):
-            for r in range(4):
-                self.rotor[model.geom(f"disk{i + 1}_{r}").id] = 4 * i + r
+        self.structural = False
         self.failed = np.zeros((5, 4), bool)
         self.damaged = np.zeros(5, bool)
         self.cutoff = np.full(5, np.inf)
@@ -24,6 +21,30 @@ class RotorDamage:
         self.force = np.zeros(6)
         self.dt = model.opt.timestep
         self.contacts_now = set()
+        self.bind(model)
+
+    def bind(self, model):
+        self.rotor = np.full(model.ngeom, -1, dtype=int)
+        self.members = np.full(model.ngeom, -1, dtype=int)
+        if hasattr(self, "rails"):
+            self.rails.fill(-1)
+        for i in range(5):
+            for r in range(4):
+                motor = 4*i + r
+                suffix = f"{i+1}_{r}"
+                disk = model.geom("disk"+suffix).id
+                if model.geom_bodyid[disk] != i+1:
+                    continue
+                self.rotor[disk] = motor
+                if not hasattr(self, "rails"):
+                    continue
+                for k in range(5):
+                    rail = model.geom(f"rail{suffix}_{k}").id
+                    if model.geom_bodyid[rail] == i+1:
+                        self.rails[rail] = motor
+                if self.structural:
+                    for prefix in ("arm", "hub", "disk"):
+                        self.members[model.geom(prefix+suffix).id] = motor
         self._prepare_pairs(model)
 
     def _prepare_pairs(self,model):
@@ -36,16 +57,16 @@ class RotorDamage:
         sensitive = self.rotor >= 0
         if hasattr(self,"rails"):
             sensitive |= self.rails >= 0
-        self.relevant = cross | sensitive[:,None] | sensitive
+        self.always = cross | sensitive[:,None] | sensitive
+        structural = self.members >= 0
+        self.relevant = self.always | structural[:,None] | structural
+        self.pyramidal = model.opt.cone == mj.mjtCone.mjCONE_PYRAMIDAL
 
-    def enable_guards(self,model):
+    def enable_guards(self,model,structural=False):
+        self.structural = structural
         self.rails=np.full(model.ngeom,-1)
         self.guard_load=np.zeros((5,4))
-        for i in range(5):
-            for r in range(4):
-                for k in range(5):self.rails[model.geom(f"rail{i+1}_{r}_{k}").id]=4*i+r
-
-        self._prepare_pairs(model)
+        self.bind(model)
 
     def contacts(self, model, data):
         # Read solver impulses every physics step. Sum the manifold, not just its first point.
@@ -55,8 +76,12 @@ class RotorDamage:
         contacts = data.contact
         ids = getattr(contacts, "geom", None)
         if lab_kernels.native and ids is not None and ids.dtype == np.int32:
+            # In a 3D pyramidal contact, the four edge forces sum to the
+            # normal load. Filter quiet hub-floor contacts after solving.
+            extra = (self.always,contacts.efc_address,contacts.dim,data.efc_force) if (
+                self.structural and self.pyramidal) else ()
             indices = lab_kernels.native.contacts(
-                ids, self.relevant, self.impulse, self.rubbing, decay, slip
+                ids, self.relevant, self.impulse, self.rubbing, decay, slip, *extra
             )
         else:
             self.impulse *= decay
@@ -66,6 +91,7 @@ class RotorDamage:
             indices = (range(len(contacts)) if ids is None else
                        np.flatnonzero(self.relevant[ids[:, 0], ids[:, 1]]))
         touched = set()
+        loads = {}
         for k in indices:
             c = contacts[k]
             a, b = c.geom
@@ -75,12 +101,17 @@ class RotorDamage:
                 if 0 < min(u,v) <= 5 and u != v:
                     self.contacts_now.add((min(u,v), max(u,v)))
             if hasattr(self,"rails") and c.efc_address>=0:
-                for g in (a,b):
-                    j=int(self.rails[g])
-                    if j<0:continue
-                    mj.mj_contactForce(model,data,k,self.force)
-                    # Permanent crush fraction from normal impulse over the yield threshold.
-                    self.guard_load.flat[j]=min(1,self.guard_load.flat[j]+max(0,self.force[0]-.2)*self.dt*32)
+                if max(self.rails[a],self.rails[b],self.members[a],self.members[b]) < 0:
+                    continue
+                mj.mj_contactForce(model,data,k,self.force)
+                for g, sign in ((a,-1),(b,1)):
+                    rail = self.rails[g]
+                    if rail >= 0:
+                        self.guard_load.flat[rail] = min(1,self.guard_load.flat[rail]+max(0,self.force[0]-.2)*self.dt*32)
+                    motor = max(rail,self.members[g])
+                    if self.structural and motor >= 0 and self.force[0] > .45:
+                        from tello_fracture import accumulate
+                        accumulate(loads, model, data, c, sign*self.force[:3], int(motor), rail >= 0)
                 if self.rotor[a]<0 and self.rotor[b]<0:continue
             elif (
                 not model.geom_bodyid[a]
@@ -120,6 +151,10 @@ class RotorDamage:
                 print(
                     f"Rotor strike at {data.time:.3f}s: drone {i + 1}, motor {r + 1} jammed"
                 )
+
+        if loads:
+            from tello_fracture import failures
+            return failures(loads)
 
     def apply(self, power, now):
         power *= 1 - self.dip

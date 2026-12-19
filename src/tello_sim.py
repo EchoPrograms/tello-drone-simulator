@@ -52,7 +52,7 @@ def pad_texture():
     return PAD_IMAGE.read_bytes()
 
 
-def scene(starts,c=None):
+def scene(starts,c=None,fragments=()):
     meshes, files = assets()
     tiles,base=lab_config.floor(c)
     if c:
@@ -88,8 +88,8 @@ def scene(starts,c=None):
             name = f"motor{index}_{rotor}"
             spin = .008 if rotor in (0,3) else -.008
             bodies.append(f"""
-              <geom type="capsule" fromto="0 0 0 {side} {end} 0" size=".005" rgba="0 0 0 0"/>
-              <geom type="cylinder" pos="{side} {end} -.003" size=".008 .017" rgba="0 0 0 0"/>
+              <geom name="arm{index}_{rotor}" type="capsule" fromto="0 0 0 {side} {end} 0" size=".005" rgba="0 0 0 0"/>
+              <geom name="hub{index}_{rotor}" type="cylinder" pos="{side} {end} -.003" size=".008 .017" rgba="0 0 0 0"/>
               <geom name="disk{index}_{rotor}" type="cylinder" pos="{side} {end} .016" size="{RADIUS} .0015" rgba="0 0 0 0"/>
               <site name="{name}" pos="{side} {end} 0" size=".001" rgba="0 0 0 0"/>
             """)
@@ -138,7 +138,7 @@ def scene(starts,c=None):
     </mujoco>"""
     if c and c.get("go2"):
         from go2 import assemble
-        return assemble(xml, files)
+        return assemble(xml, files, fragments)
     return mj.MjModel.from_xml_string(xml, assets=files)
 
 
@@ -153,7 +153,9 @@ class SimFlight:
         self.shades = [shades[c.removesuffix("-NEW")] for c in COLORS]
         self.config=getattr(args,"config",None)
         self.hw=None
-        self.model = scene(getattr(args, "starts", PARK_X_CM),self.config)
+        self.starts = getattr(args, "starts", PARK_X_CM)
+        self.fragments = ()
+        self.model = scene(self.starts,self.config)
         if self.config:
             # Small body details share display group 5. Contact bodies stay in group 0.
             mask=(self.model.geom_group==2)&(self.model.geom_rbound<.009)
@@ -177,6 +179,9 @@ class SimFlight:
         self.target = np.zeros((5,3))
         self.mapped = np.zeros(5,bool)
         self.speed = np.full((5,1),.45)
+        self.stick_xy = np.zeros((5,2))
+        self.stick_limit = np.zeros(5)
+        self.stick_until = np.zeros(5)
         self.viewer = None
         self.rounds = 0
         self.cycle_length = len(plan.origin_cycle) if plan else 0
@@ -227,7 +232,7 @@ class SimFlight:
             from lab_physics import Hardware
             self.air.advanced=True
             self.hw=Hardware(self,self.config,args.seed)
-            self.damage.enable_guards(self.model)
+            self.damage.enable_guards(self.model, structural=self.dog is not None)
             self.floor_ids.update(self.hw.surfaces)
             self.net.configure(self.config,args.seed)
             self.air.airflow=self.config["airflow"]
@@ -290,6 +295,7 @@ class SimFlight:
 
     def end_flight(self, i):
         """Disarm without carrying an in-flight camera update into the next launch."""
+        self.stick_limit[i] = 0
         self.flying[i] = False
         self.radio.descending[i] = False
         self.fix_time[i] = -np.inf
@@ -312,6 +318,7 @@ class SimFlight:
         # acquiring map coordinates cannot pull a hovering aircraft sideways.
         self.target[i,:2]=xy+R[:2,:2]@(self.target[i,:2]-air.position[i,:2])
         air.position[i,:2]=xy
+        self.stick_xy[i] = R[:2,:2] @ self.stick_xy[i]
         air.velocity[i]=R@air.velocity[i]
         air.rotation[i]=R@air.rotation[i]
         self.yaw_goal[i]+=angle
@@ -388,6 +395,7 @@ class SimFlight:
         return self.viewer is not None and self.viewer.pending is not None
 
     def change_routine(self, plan, cycles):
+        self.stick_limit.fill(0)
         self.single = False
         self.single_index=0
         self.landing = False
@@ -428,6 +436,7 @@ class SimFlight:
         self.radio.monitor = True
 
     def begin_descent(self, i):
+        self.stick_limit[i] = 0
         self.target[i, :2] = self.air.position[i, :2]
         self.target[i, 2] = -.08
         self.speed[i] = .45
@@ -514,6 +523,21 @@ class SimFlight:
             h.trim[~self.flying]=0
             h.trim[self.flying]=np.clip(h.trim[self.flying]+.035*(request-self.air.velocity)[self.flying,2],-1.5,1.5)
             acceleration[:,2]+=h.trim
+        # Manual velocity loop, using only onboard estimates. Expired sticks
+        # brake first, then capture a hover target where braking finished.
+        for i in np.flatnonzero(self.stick_limit):
+            if self.radio.descending[i] or not self.flying[i]:
+                self.stick_limit[i] = 0
+                continue
+            self.target[i,:2] = self.air.position[i,:2]
+            velocity = self.air.velocity[i,:2]
+            active = self.data.time < self.stick_until[i]
+            desired = self.stick_xy[i] if active else 0.
+            gain = self.hw.velocity_gain[i,0] if self.hw else 4.
+            command = gain*(desired-velocity)
+            acceleration[i,:2] = command * min(1., self.stick_limit[i]/max(1e-6,np.linalg.norm(command)))
+            if not active and np.linalg.norm(velocity) < .08:
+                self.stick_limit[i] = 0
         acceleration[:,2] += 9.81
         local = np.einsum("nji,nj->ni",self.air.rotation,acceleration)
         yaw = self.air.yaw
@@ -547,13 +571,18 @@ class SimFlight:
             if self.dog: self.dog.step(self.data)
             mj.mj_step(self.model,self.data)
             previous = self.damage.contacts_now
-            self.damage.contacts(self.model,self.data)
+            broken = self.damage.contacts(self.model,self.data)
             if self.damage.contacts_now:
                 for a,b in sorted(self.damage.contacts_now - previous):
                     if b > 5:
-                        self.net.log(a-1, "aircraft contact", detail="Go2 " + self.model.body(b).name)
+                        body = self.model.body(b).name
+                        detail = body if body.startswith("fragment") else "Go2 " + body
+                        self.net.log(a-1, "aircraft contact", detail=detail)
                     else:
                         self.net.log(a-1, "aircraft contact", detail=b)
+            if broken:
+                from tello_fracture import fracture
+                fracture(self, broken)
             if self.damage.damaged.any():
                 self.power[self.damage.failed]=0
                 cutoff = self.data.time >= self.damage.cutoff

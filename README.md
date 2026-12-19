@@ -151,6 +151,12 @@ To reproduce the demos, choose **Arrow**, **Centralized** and one cycle. Use **S
 
 M enters or leaves manual mode. T toggles takeoff and landing on the selected
 aircraft. Use WASD to translate, Left/Right or Q/E for yaw and Up/Down for height.
+In Go2 Lab, set **Aircraft → Manual speed** from 0.5 to 8 m/s. This is
+a full-stick horizontal request. At higher settings the controller banks
+more steeply. Motor authority, wind and drag limit actual speed. Release
+the sticks to brake and hold. Flight can leave the mat. Expect drift beyond
+the printed pattern and allow room to stop before walls.
+
 Press C or select a Fleet row to switch aircraft. Release and press movement
 keys again after switching or returning to the window. In manual flight,
 keyboard movement takes priority over list and selector navigation. Open
@@ -187,8 +193,19 @@ The Standard and TT settings apply approximate mass differences to the EDU
 body. No DJI firmware is used. Motor RPM, thrust and braking, center of mass,
 temperature, battery health, cycle aging, wear, wind and surface forces are
 engineering approximations. Collision contacts can bend blades, crush guards
-or jam motors. Guard damage changes visible shape and thrust, with fixed
-contact geometry. Lab uses the configured mass for thrust demand and motor
+or jam motors. With Go2 enabled, contact forces and bending loads can
+also fracture guards and motor arms, even on parked aircraft. Detached pieces
+carry their own mass and inertia. The solver handles subsequent impacts.
+Arm loss cuts power to that motor. Inspect Events for the part and equivalent
+load. Reset with R to repair the fleet and remove debris.
+
+The assumed guard and arm thresholds (12 and 32 N equivalent) and masses
+(1.1 and 4.2 g per part) are illustrative. A spring approximation returns
+30% of the estimated elastic energy at yield as opposing impulses.
+The model does not resolve crack propagation or individual plastic shards.
+A fracture can briefly pause rendering while the physics model is rebuilt.
+
+Lab uses the configured mass for thrust demand and motor
 RPM for current, heating and charge consumption. During descent, a valid
 range below 6 cm reduces lift. Disarming still requires sustained contact
 with an upward-facing surface. A wall scrape cannot count as touchdown. Worn packs can reach

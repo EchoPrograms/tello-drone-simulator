@@ -1,0 +1,123 @@
+"""Go2 airframe failure, persistence and manual flight regression checks."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import mujoco as mj
+import numpy as np
+
+from lab_playback import Playback
+from lab_snapshot import restore, save_state
+from tello_fracture import fracture
+from tello_manual import Pilot
+from tello_research import Recorder
+from test_go2 import setup
+
+
+def launch_at_wall(sim, speed):
+    sim.xyz[4] = [3.3, 0., 1.]
+    sim.rates[4, 0] = speed
+    mj.mj_forward(sim.model, sim.data)
+    sim.sleep(.18)
+
+
+def momentum(s):
+    # Express each body's spatial momentum about a common world origin.
+    total = np.zeros(6)
+    for name in ["Tello5", *(f"fragment{p}" for p in s.fragments)]:
+        b = s.model.body(name)
+        v = np.empty(6)
+        mj.mj_objectVelocity(s.model, s.data, mj.mjtObj.mjOBJ_BODY, b.id, v, 0)
+        frame = s.data.ximat[b.id].reshape(3, 3)
+        linear = b.mass[0]*v[3:]
+        total[3:] += linear
+        total[:3] += frame @ (b.inertia*(frame.T @ v[:3])) + np.cross(s.data.xipos[b.id], linear)
+    return total
+
+
+class FractureTests(unittest.TestCase):
+    def test_contact_severity(self):
+        for speed, guards, arms in [(.55, 0, 0), (2.6, 2, 0), (5.3, 2, 2)]:
+            with self.subTest(speed=speed):
+                s, _ = setup()
+                mass = s.model.body_mass.sum()
+                launch_at_wall(s, speed)
+                self.assertEqual(sum(p < 20 for p in s.fragments), guards)
+                self.assertEqual(sum(p >= 20 for p in s.fragments), arms)
+                self.assertAlmostEqual(s.model.body_mass.sum(), mass)
+                self.assertEqual(s.damage.failed.sum(), arms)
+                for part in s.fragments:
+                    b = s.data.body(f"fragment{part}")
+                    self.assertGreater(np.linalg.norm(b.xipos - s.xyz[4]), .04)
+                    prefix = "disk" if part >= 20 else "visual_guard"
+                    self.assertEqual(s.model.geom(f"{prefix}5_{part%4}").bodyid[0], b.id)
+
+    def test_recoil_and_conservation(self):
+        s, _ = setup()
+        s.xyz[4] = [.2, -.4, 1.]
+        s.rates[4] = [1., -.2, .4, 2., .3, .7]
+        mj.mj_forward(s.model, s.data)
+        before = momentum(s)
+        energy = .006
+        mj.mj_energyVel(s.model,s.data)
+        initial = s.data.energy[1]
+        fracture(s, {18: (np.array([-1.,0.,0.]), energy, 15.)})
+        mj.mj_forward(s.model,s.data)
+        mj.mj_energyVel(s.model,s.data)
+        np.testing.assert_allclose(momentum(s), before, atol=1e-7)
+        self.assertAlmostEqual(s.data.energy[1]-initial, energy, places=6)
+        self.assertGreater(s.rates[4,0], 1.)
+        self.assertGreater(abs(s.rates[4,5]-.7), .01)
+
+    def test_parked_drone_under_go2(self):
+        s, _ = setup()
+        s.sleep(.6)
+        s.xyz[4] = [-.34,1.33,.022]
+        s.rates[4] = 0
+        mj.mj_forward(s.model,s.data)
+        s.dog.select(s.data,"Forward")
+        s.sleep(1.4)
+        self.assertTrue(any("Go2 FR_calf" in str(event) for event in s.net.history))
+        self.assertTrue(s.damage.failed[4].any())
+        self.assertTrue(np.isfinite(s.data.qpos).all())
+
+    def test_snapshot_replay_and_repair(self):
+        s, args = setup()
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            save_state(s,path/"initial.json")
+            rec = s.recorder = Recorder(path,s,args,"test","centralized",[])
+            launch_at_wall(s,5.3)
+            s.recorder = None
+            rec.close(s)
+            saved = s.data.qpos.copy()
+            save_state(s,path/"broken.json")
+            restore(s,path/"initial.json")
+            self.assertFalse(s.fragments)
+            self.assertFalse(s.damage.failed.any())
+            restore(s,path/"broken.json")
+            np.testing.assert_allclose(s.data.qpos,saved)
+            playback = Playback(path)
+            for j in (playback.n-1, 0, playback.n-1):
+                frame = playback.get(j)
+                self.assertEqual(frame.model.nq, len(frame.q))
+                self.assertEqual(frame.fragments, s.fragments if j else ())
+
+    def test_manual_bank_and_brake_off_pad(self):
+        s, _ = setup()
+        p = Pilot(None)
+        p.sim = s
+        s.sleep(.4)
+        s.takeoff(5)
+        tilt = 0.
+        for j in range(60):
+            p.apply(4,1,0,0,0,3.)
+            s.sleep(.02)
+            tilt = max(tilt, np.arccos(s.data.xmat[5,-1]))
+        self.assertGreater(s.xyz[4,0], 1.5)
+        self.assertGreater(tilt, np.radians(19))
+        p.apply(4,0,0,0,0,3.)
+        s.sleep(1.3)
+        self.assertLess(abs(s.rates[4,0]), .2)
+        self.assertGreater(s.xyz[4,0], 1.5)
+        self.assertFalse(s.fragments)

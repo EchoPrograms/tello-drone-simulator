@@ -217,6 +217,7 @@ class Render:
             for i in range(5)
             for j in range(4)
         ]
+        self.attached = (model.geom_bodyid[self.guards] <= 5).reshape(5,4)
         self.blades = Blades(model)
         self.width = {"Fast": 640, "Balanced": 960, "Fine": 1280}[c["quality"]]
         self.renderer = mj.Renderer(model, self.width * 9 // 16, self.width)
@@ -280,7 +281,7 @@ class Render:
             )
             d.geom_xpos[self.guards] += (
                 0.006
-                * f.guard[:, :, None]
+                * (f.guard * self.attached)[:, :, None]
                 * np.einsum("ijk,lk->ilj", d.xmat[1:6].reshape(5, 3, 3), inward)
             ).reshape(20, 3)
 

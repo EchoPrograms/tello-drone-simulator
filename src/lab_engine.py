@@ -15,7 +15,7 @@ class Manual(Pilot):
             # Sample the recipient and axes together across the UI thread boundary.
             self.index, sticks = self.window.pilot_input
             if self.sim.flying[self.index] and not self.sim.radio.descending[self.index]:
-                self.sim.net.send(self.index, "sticks", sticks)
+                self.sim.net.send(self.index, "sticks", (*sticks, self.window.manual_speed))
 
 
 def snapshot(s):
@@ -45,6 +45,7 @@ def snapshot(s):
         flying=s.flying.copy(),
         battery=s.air.charge.copy(),
         damage=s.damage.damaged.copy(),
+        fragments=s.fragments,
         target=s.target.copy(),
         cov=s.hw.filters.P[:, :2, :2].copy(),
         tof=s.air.range_cm.copy(),
@@ -74,6 +75,7 @@ class Engine(threading.Thread):
         self.builtins = names
         self.execute = run
         self.actions = queue.Queue()
+        self.manual_speed = 1.5
         self.pilot_input = (0, (0., 0., 0., 0.))
         self.placement_pause = False
         self.pending = "idle"

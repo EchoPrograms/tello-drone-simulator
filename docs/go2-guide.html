@@ -30,7 +30,7 @@ img{width:100%;display:block}small{display:block;font-size:9pt;color:#42555e;mar
 <table><tr><th>Control</th><th>Behavior with default bindings</th></tr>
 <tr><td>Drive Go2<br>Ctrl+M</td><td>Open Go2, follow the dog and select Keyboard. W/S or ↑↓ drive, A/D strafe, Q/E or ←→ turn. Hold Shift to slow down. Release to stand. End exits drive mode.</td></tr>
 <tr><td>Go2 → Input</td><td>Gamepad uses the left stick for travel and right horizontal axis for turning. Adjust sensitivity and dead zone under Lab settings. A mapped GLFW controller is required.</td></tr>
-<tr><td>Fly drone · M</td><td>Select the aircraft, then use T to take off or land. WASD translates, Left/Right or Q/E turn, Up/Down change height. C cycles aircraft. Drone manual input takes priority.</td></tr>
+<tr><td>Fly drone · M</td><td>Select the aircraft, then use T to take off or land. WASD translates, Left/Right or Q/E turn, Up/Down change height. C cycles aircraft. Set Manual speed in Aircraft (0.5–8 m/s). Flight can leave the mat.</td></tr>
 <tr><td>Space · R · Home</td><td>Pause active motion, reset the scene, or restore the overview. Reset does not reset the camera. Pause affects simulation time. Guest programs use wall time.</td></tr>
 <tr><td>Run · Return</td><td>Launch the selected drone routine. The dog may move independently. Land (L) ends the flight and requests Stand.</td></tr></table>
 <h2>Run a dog demonstration</h2>
@@ -87,7 +87,7 @@ python experiment.py lo</pre>
 <tr><td>Drive</td><td>Rotor lag, spin-up, efficiency, wear and asymmetric thrust.</td><td>Measured ESC curves and every aircraft’s actual propeller condition.</td></tr>
 <tr><td>Air and power</td><td>Drag, wake, airflow profiles, charge and power estimates.</td><td>Resolved airflow and a calibrated electrochemical model.</td></tr>
 <tr><td>Navigation</td><td>Downward imagery, pad matches, flow, drift, inertial and range estimates.</td><td>Vendor estimator internals. Perfect positioning explicitly bypasses estimation error.</td></tr>
-<tr><td>Impact</td><td>Contacts against the moving body, head and limbs. Rotor impulse and rubbing can damage a motor.</td><td>Exact concavities, flexible shells and measured blade failure thresholds.</td></tr></table>
+<tr><td>Impact</td><td>Contact loads can break guards or motor arms. Debris and airframe recoil. Reset repairs the fleet.</td><td>Plastic deformation and measured strength. The 12 N guard and 32 N arm limits are estimates.</td></tr></table>
 <h2>Land on the bare back</h2>
 <p>Reset, allow the dog to settle, then choose Go2 → Dock 1 (mocap) → Run demo with all aircraft grounded. Drone 1 approaches from above. An external tracking model samples the dog and drone at 50 Hz, adds noise and a frame of latency, and estimates velocity from successive positions.</p>
 <p>The controller rotates the approach error into the aircraft’s odometry frame and sends position targets. It requests landing near the back and checks for solver contact after motor shutdown. No platform, latch or weld holds the aircraft. Motion can dislodge it.</p>

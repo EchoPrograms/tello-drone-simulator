@@ -1,0 +1,187 @@
+"""Split the existing rigid airframe into free MuJoCo bodies at failed joints.
+
+Part numbers 0..19 denote guards, 20..39 denote motor arms. Body frames
+remain coincident at separation so the split inherits the entire twist.
+Mass, stiffness and yield values are model assumptions, not coupon tests.
+"""
+from xml.etree import ElementTree as ET
+
+import mujoco as mj
+import numpy as np
+
+
+def parallel(mass, offset):
+    return mass * (offset @ offset * np.eye(3) - np.outer(offset, offset))
+
+
+def properties(part, hub):
+    outward = hub / np.linalg.norm(hub)
+    if part < 20:
+        # A thin hoop segment with two lighter stays.
+        mass, center = .0011, hub + .028*outward + [0, 0, .011]
+        radii = [.022, .014, .024]
+    else:
+        mass, center = .0042, .91*hub + [0, 0, .002]
+        radii = [.012, .015, .016]
+    x, y, _ = outward
+    basis = np.array([[x,-y,0], [y,x,0], [0,0,1]])
+    inertia = basis @ np.diag(mass*np.square(radii)) @ basis.T
+    return mass, mass*center, inertia + parallel(mass, center)
+
+
+def inertia(body, moments):
+    mass, first, tensor = moments
+    center = first/mass
+    local = tensor - parallel(mass, center)
+    entries = local[[0,1,2,0,0,1], [0,1,2,1,2,2]]
+    ET.SubElement(body, "inertial", mass=str(mass), pos=" ".join(map(str,center)),
+                  fullinertia=" ".join(map(str,entries)))
+
+
+def separate(world, fragments):
+    """Move visual and collision geometry together. Preserve total spatial inertia."""
+    for piece in fragments:
+        body = ET.SubElement(world, "body", name=f"fragment{piece}")
+        ET.SubElement(body, "freejoint")
+    for index in range(1,6):
+        parts = [p for p in fragments if p%20//4 == index-1]
+        if not parts:
+            continue
+        core = world.find(f"body[@name='Tello{index}']")
+        entry = core.find("inertial")
+        mass = float(entry.get("mass"))
+        center = np.fromstring(entry.get("pos"), sep=" ")
+        tensor = np.diag(np.fromstring(entry.get("diaginertia"), sep=" "))
+        remaining = (mass, mass*center, tensor+parallel(mass,center))
+        core.remove(entry)
+        for piece in parts:
+            rotor = piece%4
+            suffix = f"{index}_{rotor}"
+            hub = np.fromstring(core.find(f"site[@name='motor{suffix}']").get("pos"), sep=" ")
+            body = world.find(f"body[@name='fragment{piece}']")
+            guard = ("rail", "visual_guard", "visual_brace", "cage")
+            prefixes = guard if piece < 20 else ("arm", "hub", "disk", "spar", "prop")
+            moments = properties(piece, hub)
+            if piece >= 20 and piece-20 not in parts:
+                # An intact guard stays on a severed arm.
+                prefixes += guard
+                moments = tuple(a+b for a,b in zip(moments, properties(piece-20,hub)))
+            inertia(body, moments)
+            remaining = tuple(a-b for a,b in zip(remaining, moments))
+            for geom in core.findall("geom"):
+                name = geom.get("name","")
+                if not name.startswith(tuple(prefix+suffix for prefix in prefixes)):
+                    continue
+                if name == "arm"+suffix:
+                    # Only the outboard section survives. The old proxy
+                    # extended inside the fuselage and would inject energy.
+                    geom.set("fromto", " ".join(map(str, np.r_[.68*hub,hub])))
+                core.remove(geom)
+                body.append(geom)
+        inertia(core, remaining)
+
+
+def rebuild(s, order):
+    """Append debris after the Go2. No new constraints or solver cost before impact."""
+    from tello_sim import scene
+    order = tuple(order)
+    if len(set(order)) != len(order) or any(type(i) is not int or not 0 <= i < 40 for i in order):
+        raise ValueError("Invalid piece list")
+    m = scene(s.starts, s.config, order)
+    m.geom_group[(m.geom_group == 2) & (m.geom_rbound < .009)] = 5
+    m.geom_solref[m.geom_bodyid == 0,1] = 1 - .48*s.config["bounce"]
+    m.cam_fovy[:] = s.model.cam_fovy
+    m.geom("pad_surface").matid[0] = s.model.geom("pad_surface").matid[0]
+    d = mj.MjData(m)
+    old = s.data
+    d.time = old.time
+    for key in ("qpos", "qvel", "ctrl", "qacc_warmstart", "xfrc_applied", "qfrc_applied"):
+        src, dst = getattr(old,key), getattr(d,key)
+        n = min(len(src),len(dst))
+        dst[:n] = src[:n]
+    for piece in order:
+        i = piece%20//4
+        dst = m.body(f"fragment{piece}").id
+        src = s.model.body(f"fragment{piece}").id if piece in s.fragments else i+1
+        q, v = s.model.jnt_qposadr[s.model.body_jntadr[src]], s.model.jnt_dofadr[s.model.body_jntadr[src]]
+        j = m.body_jntadr[dst]
+        a,b = m.jnt_qposadr[j],m.jnt_dofadr[j]
+        d.qpos[a:a+7] = old.qpos[q:q+7]
+        d.qvel[b:b+6] = old.qvel[v:v+6]
+    s.model, s.data, s.fragments = m, d, order
+    s.xyz = d.qpos[:35].reshape(5,7)[:,:3]
+    s.rates = d.qvel[:30].reshape(5,6)
+    s.dog.bind(m,d)
+    s.floor_ids = {0,m.geom("m12").id,*s.hw.surfaces,*s.dog.back}
+    s.floor_ids.update(m.geom(f"slab_{i}").id for i in range(len(s.config.get("footprint",[]))))
+    s.damage.bind(m)
+    mj.mj_forward(m,d)
+
+
+def release(m, d, piece, direction, energy):
+    """Equal/opposite impulses at one world point, including both angular responses."""
+    i, r = divmod(piece%20,4)
+    part = m.body(f"fragment{piece}").id
+    hub = m.site(f"motor{i+1}_{r}").pos
+    root = d.xpos[i+1] + d.xmat[i+1].reshape(3,3) @ (hub if piece < 20 else .52*hub)
+    impulse = np.zeros(m.nv)
+    for body, sign in ((part,1), (i+1,-1)):
+        mj.mj_applyFT(m,d,sign*direction,np.zeros(3),root,body,impulse)
+    response = np.zeros_like(impulse)
+    mj.mj_solveM(m,d,response[None,:],impulse[None,:])
+    # Solve delta K = v.J + J^T inv(M) J / 2. Simultaneous failures
+    # share the airframe, so its velocity may already include recoil.
+    inverse_mass = impulse @ response
+    relative = impulse @ d.qvel
+    magnitude = (np.sqrt(relative**2+2*inverse_mass*energy)-relative)/inverse_mass
+    d.qvel[:] += magnitude*response
+
+
+def fracture(s, loads):
+    rebuild(s, (*s.fragments, *loads))
+    for piece,(direction, energy, peak) in loads.items():
+        i,r = divmod(piece%20,4)
+        arm = piece >= 20
+        if arm:
+            s.damage.failed[i,r] = s.damage.damaged[i] = True
+            s.damage.cutoff[i] = min(s.damage.cutoff[i],s.data.time+s.damage.CUTOFF_DELAY)
+            s.data.ctrl[piece-20] = s.hw.rpm[i,r] = s.power[i,r] = 0.
+        release(s.model, s.data, piece, direction, energy)
+        kind = "Arm" if arm else "Guard"
+        s.notice = f"Drone {i+1} / {kind} {r+1} fractured ({peak:.1f} N equivalent)"
+        s.net.log(i, "fracture", detail=s.notice)
+        print(s.notice)
+
+
+def accumulate(loads, m, d, contact, force, motor, rail):
+    # MuJoCo reports the force on geom 2 in contact coordinates. Include
+    # shear and moment about the actual mount, not just closing velocity.
+    world = force @ contact.frame.reshape(3,3)
+    i = motor//4 + 1
+    hub = m.site_pos[m.actuator_trnid[motor,0]]
+    offset = d.xmat[i].reshape(3,3) @ hub
+    for part in ((motor, motor+20) if rail else (motor+20,)):
+        root = d.xpos[i] + offset*(1 if part < 20 else .52)
+        if part not in loads:
+            loads[part] = np.zeros(6)
+        wrench = loads[part]
+        wrench[:3] += world
+        wrench[3:] += np.cross(contact.pos-root, world)
+
+
+def failures(loads):
+    broken = {}
+    for part, wrench in loads.items():
+        # Equivalent load includes bending at the root. A direct axial
+        # strike takes more force than a blow across the end of a lever.
+        guard = part < 20
+        limit, lever, stiffness = (12., .036, 3600.) if guard else (32., .039, 11000.)
+        force = np.linalg.norm(wrench[:3])
+        equivalent = np.hypot(force, np.linalg.norm(wrench[3:])/lever)
+        if equivalent < limit or force < 1e-6:
+            continue
+        # Only part of the spring energy survives plastic deformation.
+        # Cap deflection at yield even for a very large solver impulse.
+        energy = .30 * limit**2 / (2*stiffness)
+        broken[part] = (wrench[:3]/force, energy, equivalent)
+    return broken
