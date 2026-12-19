@@ -8,14 +8,12 @@ import lab_kernels
 class RotorDamage:
     # Tunable simulation assumptions, not measured Tello failure limits.
     JAM_IMPULSE = 0.002  # N s at nominal hover power
-    CUTOFF_DELAY = 0.24  # seconds before the ESCs disarm after a jam
 
     def __init__(self, model):
         self.structural = False
         self.failed = np.zeros((5, 4), bool)
         self.damaged = np.zeros(5, bool)
         self.settled = np.zeros(5)
-        self.cutoff = np.full(5, np.inf)
         self.dip = np.zeros((5, 4))
         self.impulse = np.zeros(20)
         self.rubbing = np.zeros(20)
@@ -147,7 +145,6 @@ class RotorDamage:
                     continue
                 self.failed[i, r] = True
                 self.damaged[i] = True
-                self.cutoff[i] = min(self.cutoff[i], data.time + self.CUTOFF_DELAY)
                 data.ctrl[motor] = 0
                 print(
                     f"Rotor strike at {data.time:.3f}s: drone {i + 1}, motor {r + 1} jammed"
@@ -167,13 +164,13 @@ class RotorDamage:
             i = np.flatnonzero(self.damaged)[0]
         if self.recoverable(sim, i):
             return "Motor jam / settle upright with rotors clear (P to reposition)"
-        return "Rotor damage / reset with R"
+        return "Rotor damage / reduced thrust (R to repair)"
 
     def recover_jams(self, sim):
-        """Release temporary ESC lockouts only after an unobstructed touchdown."""
+        """Clear temporary mechanical jams only after an unobstructed touchdown."""
         d, m = sim.data, sim.model
         for i in np.flatnonzero(self.damaged & ~sim.flying):
-            if d.time < self.cutoff[i] or not self.recoverable(sim, i):
+            if not self.recoverable(sim, i):
                 continue
             supported = False
             if (d.xmat[i+1, 8] > .94 and np.linalg.norm(sim.rates[i,:3]) < .08
@@ -197,7 +194,6 @@ class RotorDamage:
                 continue
             # Preserve blade wear, guard deformation and all detached bodies.
             self.failed[i] = self.damaged[i] = False
-            self.cutoff[i] = np.inf
             self.settled[i] = 0.
             self.impulse[4*i:4*i+4] = self.rubbing[4*i:4*i+4] = 0.
             sim.notice = f"Drone {i+1} / rotors clear, ready for takeoff"
@@ -207,7 +203,6 @@ class RotorDamage:
         power *= 1 - self.dip
         self.dip *= 0.87
         power[self.failed] = 0
-        power[now >= self.cutoff] = 0
 
 
 def demo(sim):

@@ -174,7 +174,6 @@ def fracture(s, loads):
         arm = piece >= 20
         if arm:
             s.damage.failed[i,r] = s.damage.damaged[i] = True
-            s.damage.cutoff[i] = min(s.damage.cutoff[i],s.data.time+s.damage.CUTOFF_DELAY)
             s.data.ctrl[piece-20] = s.hw.rpm[i,r] = s.power[i,r] = 0.
         release(s.model, s.data, piece, direction, energy)
         kind = "Arm" if arm else "Guard"

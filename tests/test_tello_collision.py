@@ -28,7 +28,12 @@ class CollisionTest(unittest.TestCase):
         hit = sim.damage.damaged
         self.assertTrue(hit.any())
         self.assertTrue((upright[hit] < 0).any())
-        self.assertTrue((sim.xyz[hit, 2] < 0.04).all())
+        # A tilted wreck may rest on an edge above the level landing height.
+        for i in np.flatnonzero(hit):
+            self.assertTrue(any(c.efc_address >= 0 and sim.floor_ids.intersection(c.geom)
+                                and i+1 in sim.model.geom_bodyid[c.geom]
+                                for c in sim.data.contact))
+            self.assertLess(np.linalg.norm(sim.rates[i,:3]), .05)
         self.assertFalse(sim.flying[hit].any())
         self.assertLess(sim.data.ctrl.reshape(5, 4)[hit].max(), 0.001)
         self.assertFalse(hit[[1, 3, 4]].any())

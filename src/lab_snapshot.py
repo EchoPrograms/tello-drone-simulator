@@ -24,7 +24,7 @@ def groups(s):
         "sim",
         s,
         (
-            "ticks fractional_ticks stick_xy stick_limit stick_until external_control mat pad_enabled pad_since mapped target speed flying yaw_goal power phase limit cycle_length entry_rounds rounds commanded closest fall_until waiting_since leader single single_index central count landing fix_time notice"
+            "ticks fractional_ticks tumble_time stick_xy stick_limit stick_until external_control mat pad_enabled pad_since mapped target speed flying yaw_goal power phase limit cycle_length entry_rounds rounds commanded closest fall_until waiting_since leader single single_index central count landing fix_time notice"
         ).split(),
     )
     for name, obj, omit in [
@@ -162,7 +162,7 @@ def restore(s, path):
                     if key == "pad_enabled"
                     else np.zeros(5)
                 )
-            elif name == "sim" and key in ("stick_xy", "stick_limit", "stick_until") and key not in r[name]:
+            elif name == "sim" and key in ("stick_xy", "stick_limit", "stick_until", "tumble_time") and key not in r[name]:
                 value = np.zeros_like(getattr(s, key))
             elif (name, key) == ("sim", "external_control") and key not in r[name]:
                 value = False

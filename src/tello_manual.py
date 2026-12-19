@@ -114,9 +114,6 @@ class Pilot:
             self.notice="Battery reserve / reset with R"
             return
         self.notice=""
-        if sim.damage.damaged[index]:
-            self.notice = sim.damage.notice(sim, index)
-            return
         if self.edit:
             self.mode(False)
         self.window.paused = False

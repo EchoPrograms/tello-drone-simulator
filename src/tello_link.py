@@ -249,7 +249,7 @@ class Link:
         if name == "takeoff":
             if s.flying[i]:
                 return self.reply(req, "error airborne")
-            if s.air.charge[i] <= RESERVE or s.damage.damaged[i]:
+            if s.air.charge[i] <= RESERVE:
                 return self.reply(req, "error unavailable")
             s.radio.reason[i] = ""
             s.air.launch_z[i] = s.air.position[i, 2]

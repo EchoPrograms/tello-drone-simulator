@@ -196,12 +196,15 @@ engineering approximations. Collision contacts can bend blades, crush guards
 or jam motors. With Go2 enabled, contact forces and bending loads can
 also fracture guards and motor arms, even on parked aircraft. Detached pieces
 carry their own mass and inertia. The solver handles subsequent impacts.
-Arm loss cuts power to that motor. Inspect Events for the part and equivalent
-load. Missing guards alone do not prevent flight. After a rotor strike,
-let the drone settle upright with all four rotors clear for 0.35 s. If
-flipped, use P to reposition it, then leave Placement. Press T in manual
-mode to take off again. Debris and wear remain. A broken arm requires
-R to repair the fleet and remove debris.
+Inspect Events for the part and equivalent load. Damage never blocks a
+manual or scripted takeoff command. The controller still commands four
+motors. A jammed rotor or missing arm produces zero thrust at that corner,
+so an attempt can tip the drone over. Normal link and battery checks apply.
+
+With all arms attached, a temporary jam clears after 0.35 s upright at rest
+with rotors clear. If flipped, use P to reposition the drone, then leave
+Placement. Press T in manual mode to try again. R repairs the fleet and
+removes debris.
 
 The assumed guard and arm thresholds (15 and 40 N equivalent) and masses
 (1.1 and 4.2 g per part) are illustrative. A spring approximation returns
@@ -211,7 +214,7 @@ A fracture can briefly pause rendering while the physics model is rebuilt.
 
 Lab uses the configured mass for thrust demand and motor
 RPM for current, heating and charge consumption. During descent, a valid
-range below 6 cm reduces lift. Disarming still requires sustained contact
+range below 6 cm reduces lift. Normal landing still requires sustained contact
 with an upward-facing surface. A wall scrape cannot count as touchdown. Worn packs can reach
 reserve earlier than the nominal fresh 7–8 minute flight.
 
@@ -221,7 +224,8 @@ biases. It accepts gated pressure, multi-ray range, optical flow, M12 position
 and visual yaw updates. Confidence describes the filter model. It is not a
 guarantee of accuracy. Perfect uses physical navigation state. Custom uses
 the editable parameters. Measured uses selected log fits. The simulator
-still knows contact, damage and charge for physical and safety logic.
+uses contact and charge for landing and battery checks. The physics model
+and inspector track damage separately from the flight controller.
 
 Room editor supports built-in layouts and custom metric dimensions. Select
 an object type and click to add, drag to move or right-click to delete.
@@ -427,12 +431,14 @@ The same contact logic applies to other flights. Each physics step checks
 solver impulses between an active rotor disk and another aircraft. Weak
 contact temporarily reduces thrust. A strong strike or sustained rubbing
 jams the affected rotor. Uneven motor thrust and impact forces drive the
-tumble. The remaining motors on that aircraft disarm after 0.24 s.
-The viewer identifies damaged aircraft. Press R to reset and repair.
+tumble. The controller disarms if estimated tilt exceeds about 65° or
+the roll or pitch gyro exceeds 12 rad/s for 0.10 s continuously. This
+check applies to every aircraft, including intact ones. A new takeoff
+starts a fresh observation period. These are simulator assumptions.
 
 The collision model approximates spinning blades with swept disks. Guard
 flex, individual blade fracture and ESC behavior are not measured. Strike
-thresholds and cutoff delay are simulation estimates. A near miss, a
+thresholds and tumble detection settings are simulation estimates. A near miss, a
 recoverable bump and a crash are all possible. This example never invokes
 the selected repository's flight scripts or a physical drone.
 
@@ -611,7 +617,7 @@ from the barometer are rejected for altitude correction. The camera projects
 nearby hulls, arms, guards and spinning rotor disks. The controller integrates
 gyro readings and uses gravity to correct tilt when nearly stationary.
 Relative moves follow estimated heading. SDK yaw increases clockwise.
-Manual yaw is approximate. Touchdown, rotor damage, battery reserve and
+Manual yaw is approximate. Touchdown, battery reserve and
 link availability still use simulator state directly.
 
 This is a simulator implementation using the reconstructed mat. It is not

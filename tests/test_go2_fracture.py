@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
 
 import mujoco as mj
 import numpy as np
@@ -71,12 +72,12 @@ class FractureTests(unittest.TestCase):
         self.assertTrue(missing and all(p < 20 for p in missing))
         self.assertFalse(s.damage.damaged[4])
         self.assertFalse(s.damage.failed[4].any())
-        self.assertTrue(np.isinf(s.damage.cutoff[4]))
+        self.assertEqual(s.tumble_time[4], 0.)
         s.takeoff(5)
         self.assertGreater(s.xyz[4,2], .6)
         self.assertEqual(s.fragments, missing)
 
-    def test_inverted_jam_waits_for_manual_placement(self):
+    def test_manual_attempt_with_jammed_rotors(self):
         s, _ = setup()
         s.sleep(.4)
         s.takeoff(5)
@@ -90,13 +91,43 @@ class FractureTests(unittest.TestCase):
         s.sleep(2.)
         self.assertLess(s.data.xmat[5,8], 0)
         self.assertTrue(s.damage.damaged[4])
+        pilot.window = SimpleNamespace(paused=True)
         pilot.toggle_flight()
-        self.assertIn("upright", pilot.notice)
-        self.assertFalse(s.net.queues[4])
+        self.assertEqual(s.net.queues[4][0].name, "takeoff")
+        s.sleep(.08)
+        self.assertTrue(s.flying[4])
+        self.assertGreater(s.hw.rpm[4].max(), 0)
+        self.assertFalse(s.hw.rpm[4, s.damage.failed[4]].any())
+        s.sleep(.5)
+        self.assertFalse(s.flying[4])
+        self.assertEqual(s.radio.reason[4], "excessive tilt or rotation")
         pilot.place([.7,0],0)
         s.sleep(.6)
         self.assertFalse(s.damage.damaged[4])
         self.assertTrue(s.fragments)
+
+    def test_script_can_retry_with_a_missing_arm(self):
+        s, _ = setup()
+        s.sleep(.4)
+        fracture(s, {38: (np.array([1.,0.,0.]), .001, 45.)})
+        s.sleep(.7)
+        for attempt in range(2):
+            if attempt:
+                pilot = Pilot(None)
+                pilot.sim, pilot.index = s, 4
+                pilot.place([.7,0], 0)
+                s.sleep(.5)
+            s.takeoff(5, sync=False)
+            req = s.net.queues[4][0]
+            s.sleep(.09)
+            self.assertTrue(s.flying[4])
+            self.assertEqual(req.stage, "executing")
+            self.assertEqual(s.data.ctrl[18], 0)
+            self.assertGreater(s.data.ctrl[16:20].sum(), 0)
+            s.sleep(1.5)
+            self.assertFalse(s.flying[4])
+            self.assertEqual(req.result, "error interrupted")
+            self.assertTrue(s.damage.failed[4,2])
 
     def test_recoil_and_conservation(self):
         s, _ = setup()

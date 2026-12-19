@@ -172,6 +172,7 @@ class SimFlight:
         if self.config and self.config.get("go2"):
             from go2 import Go2
             self.dog = Go2(self.model, self.data, self.config["go2"])
+        self.tumble_time = np.zeros(5)
         self.damage = tello_collision.RotorDamage(self.model)
         mj.mj_forward(self.model,self.data)
         self.xyz = self.data.qpos[:35].reshape(5,7)[:,:3]
@@ -297,6 +298,7 @@ class SimFlight:
         """Disarm without carrying an in-flight camera update into the next launch."""
         self.stick_limit[i] = 0
         self.flying[i] = False
+        self.tumble_time[i] = 0.
         self.radio.descending[i] = False
         self.fix_time[i] = -np.inf
         self.camera.times[i] = -1
@@ -492,6 +494,16 @@ class SimFlight:
             self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation,gyro)
+        if self.flying.any():
+            # Estimated tilt or fast roll/pitch, independent of part failures.
+            # A new takeoff always gets its own attitude observation window.
+            unstable = (self.air.rotation[:,2,2] < .42) | (np.abs(gyro[:,:2]) > 12.).any(axis=1)
+            self.tumble_time[~unstable] = 0.
+            self.tumble_time[unstable & self.flying] += self.stride*self.model.opt.timestep
+            for i in np.flatnonzero(self.tumble_time + 1e-9 >= .10):
+                self.end_flight(i)
+                self.radio.reason[i] = "excessive tilt or rotation"
+                self.net.log(i, "disarm", detail=self.radio.reason[i])
         if not self.flying.any():
             # Disarmed motors receive zero demand. Residual shaft load,
             # battery sag, startup noise and contact damage still evolve.
@@ -587,10 +599,6 @@ class SimFlight:
                 fracture(self, broken)
             if self.damage.damaged.any():
                 self.power[self.damage.failed]=0
-                cutoff = self.data.time >= self.damage.cutoff
-                for i in np.flatnonzero(cutoff & self.flying):
-                    self.end_flight(i)
-                self.power[cutoff] = 0
             if self.position_mode=="perfect":
                 self.air.position[:]=self.xyz
                 self.air.velocity[:]=self.rates[:,:3]
@@ -612,7 +620,7 @@ class SimFlight:
             selected = np.arange(5) == self.single_index
         if tello != "All":
             selected &= np.arange(5) == tello-1
-        launching = selected & ~self.flying & ~self.damage.damaged
+        launching = selected & ~self.flying
         if np.any(launching & ((self.air.charge <= RESERVE) | ~self.radio.link)):
             raise ValueError("Takeoff refused / battery reserve or link offline")
         self.phase = "Takeoff" if launching.any() else "Transition"
@@ -746,14 +754,12 @@ class SimFlight:
         try:
             while stable < 3:
                 self.sleep(.1)
-                active = self.flying & ~self.damage.damaged
+                active = self.flying.copy()
                 if self.single:
                     active[np.arange(5)!=self.single_index]=False
                 if not active.any():
                     if self.fall_until is not None:
                         self.sleep(1)
-                    if self.damage.damaged.any():
-                        raise Finished
                     return
                 error = (self.target - self.air.position)[active]
                 close = np.linalg.norm(error, axis=1).max() < .055
@@ -1025,11 +1031,6 @@ def run(flight,args,name,window):
     plan = plan_for(name)
     if window and not window.reset_requested and hasattr(window,"sim"):
         sim = window.sim
-        if sim.damage.damaged.any() and name not in ("manual","idle"):
-            if sim.flying.any():
-                sim.land()
-            window.status = sim.damage.notice(sim)
-            return
         if name != "idle":
             sim.change_routine(plan,args.cycles)
     else:
