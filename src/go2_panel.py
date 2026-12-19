@@ -12,7 +12,7 @@ import numpy as np
 from PySide6 import QtCore as Q
 from PySide6 import QtWidgets as W
 
-from go2_bridge import Guest, LINK
+from go2_bridge import Guest, disconnected_status
 from go2_motion import PROGRAMS
 from go2_sensors import plan, sweep, pose_at
 from go2_terminal import Terminal
@@ -469,7 +469,9 @@ class Panel:
         )
         self.control(now)
         self.status.setText(
-            "Motion locked" if locked else "SDK2 guest connected" if self.guest.connected else "Restart host for new sensor bridge" if self.running and LINK.with_name("dds").exists() else "SDK2 guest offline"
+            "Motion locked" if locked else
+            "SDK2 guest connected" if self.guest.connected else
+            disconnected_status(self) if self.running else "SDK2 guest offline"
         )
         if not live:
             self.notice.setText("Live sensors unavailable in review")

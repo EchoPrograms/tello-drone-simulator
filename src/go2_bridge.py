@@ -14,11 +14,29 @@ from tello_paths import RUNS
 LINK = RUNS / "robot/link/dds-v2"
 
 
+def disconnected_status(panel):
+    """Docker lifecycle and the SDK2 data connection are independent."""
+    if panel.busy == b"+":
+        return "Starting Ubuntu host…"
+    if panel.busy == b"-":
+        return "Stopping Ubuntu host…"
+    if not panel.running:
+        if panel.busy == b"?":
+            return "Checking Ubuntu host…"
+        return "Start host in Go2 to enable mapping"
+    if LINK.with_name("dds").is_socket() and not LINK.is_socket():
+        return "Old SDK2 bridge. In Go2, choose Stop host, then Start host."
+    if panel.guest.lock_busy:
+        return "Another Lab window is using the SDK2 bridge."
+    return "Host running. Waiting for the SDK2 bridge…"
+
+
 class Guest(threading.Thread):
     def __init__(self, engine):
         super().__init__(daemon=True)
         self.engine = engine
         self.connected = False
+        self.lock_busy = False
         self.stop = threading.Event()
         self.frames = dict.fromkeys((b"S", b"L", b"V"))
         self.lidar = None
@@ -93,7 +111,12 @@ class Guest(threading.Thread):
                     (RUNS / "guest.lock").open("a") as handle,
                     socket.socket(socket.AF_UNIX) as conn,
                 ):
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        self.lock_busy = True
+                        raise
+                    self.lock_busy = False
                     conn.settimeout(0.5)
                     conn.connect(str(LINK))
                     self.frames = dict.fromkeys(self.frames)

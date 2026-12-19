@@ -9,6 +9,7 @@ import numpy as np
 import cv2
 from PySide6 import QtCore as Q
 
+from go2_bridge import disconnected_status
 from lab_dialogs import button
 from lab_style import W, G, toolbar
 from tello_paths import RUNS
@@ -58,6 +59,7 @@ class Mapping:
         self.preview.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
         self.preview.setAccessibleName("LiDAR occupancy map, north is positive Y")
         self.status = W.QLabel("Offline")
+        self.connection_notice = True
         self.status.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
         self.apartment = button("Load apartment", self.load_room)
         self.apartment.setToolTip("Apply the furnished six-room preset and reset the scene")
@@ -137,6 +139,7 @@ class Mapping:
         if explore:
             self.panel.halt()
         self.panel.laser.setChecked(True)
+        self.connection_notice = False
         self.exploring = explore
         self.stopping = False
         self.reset_preview()
@@ -266,9 +269,13 @@ class Mapping:
             self.reset_preview()
         if not running:
             if not connected:
-                self.status.setText("Start host in Go2 to enable mapping")
-            elif self.status.text() in ("", "Offline", "Start host in Go2 to enable mapping"):
+                self.connection_notice = True
+                self.status.setText(disconnected_status(self.panel))
+                self.status.setToolTip(self.status.text())
+            elif self.connection_notice or not self.status.text():
+                self.connection_notice = False
                 self.status.setText("Map while driving manually, or select Explore for autonomous motion.")
+                self.status.setToolTip("")
         if modified and modified != self.modified:
             image = G.QPixmap()
             try:

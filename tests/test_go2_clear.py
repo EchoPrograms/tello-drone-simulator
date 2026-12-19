@@ -37,7 +37,7 @@ class ClearMapTests(unittest.TestCase):
         self.addCleanup(lab.deleteLater)
         lab.tabs = W.QTabWidget(lab)
         lab.engine = NS(messages=[], paused=False, active=False)
-        panel = NS(lab=lab, guest=NS(connected=False))
+        panel = NS(lab=lab, running=False, busy=None, guest=NS(connected=False, lock_busy=False, inhibit=False))
         display = mapping.Mapping(panel, column)
         display.update(1., True)
         return display
@@ -70,3 +70,25 @@ class ClearMapTests(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 mapping.archive_map(self.folder)
         self.assertTrue((self.folder / "map.png").exists())
+
+    def test_running_host_with_old_bridge_then_reconnect(self):
+        import socket
+        display = self.panel()
+        display.panel.running = True
+        link = self.folder.parent / "dds-v2"
+        with patch("go2_bridge.LINK", link), socket.socket(socket.AF_UNIX) as old:
+            old.bind(str(link.with_name("dds")))
+            display.update(2., True)
+            self.assertIn("Old SDK2 bridge", display.status.text())
+            self.assertFalse(display.mapper.isEnabled())
+            link.with_name("dds").unlink()
+            display.update(3., True)
+            self.assertIn("Host running", display.status.text())
+            display.panel.guest.lock_busy = True
+            display.update(4., True)
+            self.assertIn("Another Lab", display.status.text())
+            display.panel.guest.connected = True
+            display.update(5., True)
+            self.assertTrue(display.mapper.isEnabled())
+            self.assertTrue(display.explore.isEnabled())
+            self.assertNotIn("bridge", display.status.text())
