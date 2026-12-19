@@ -1,7 +1,7 @@
 """Split the existing rigid airframe into free MuJoCo bodies at failed joints.
 
-Part numbers 0..19 denote guards, 20..39 denote motor arms. Body frames
-remain coincident at separation so the split inherits the entire twist.
+Part numbers 0..19 denote guards, 20..39 denote motor arms. Each free
+fragment rotates about its own mass center and inherits the full twist.
 Mass, stiffness and yield values are model assumptions, not coupon tests.
 """
 from xml.etree import ElementTree as ET
@@ -66,7 +66,14 @@ def separate(world, fragments):
                 # An intact guard stays on a severed arm.
                 prefixes += guard
                 moments = tuple(a+b for a,b in zip(moments, properties(piece-20,hub)))
+            # A free joint at the old fuselage origin is many radii from
+            # this gram-scale part. Integrating that orbit at high spin
+            # injects translation and can destabilize the contact solve.
+            center = moments[1] / moments[0]
+            body.set("pos", " ".join(map(str, center)))
+            frame = ET.SubElement(body, "frame", pos=" ".join(map(str, -center)))
             inertia(body, moments)
+            body.find("inertial").set("pos", "0 0 0")
             remaining = tuple(a-b for a,b in zip(remaining, moments))
             for geom in core.findall("geom"):
                 name = geom.get("name","")
@@ -77,8 +84,29 @@ def separate(world, fragments):
                     # extended inside the fuselage and would inject energy.
                     geom.set("fromto", " ".join(map(str, np.r_[.68*hub,hub])))
                 core.remove(geom)
-                body.append(geom)
+                frame.append(geom)
         inertia(core, remaining)
+
+
+def center_joint(model, body, qpos, qvel=None):
+    """Shift an aircraft-origin pose and twist to the fragment COM in place."""
+    joint = model.body_jntadr[body]
+    a = model.jnt_qposadr[joint]
+    rotation = np.empty(9)
+    mj.mju_quat2Mat(rotation, qpos[a+3:a+7])
+    R = rotation.reshape(3, 3)
+    offset = model.body_pos[body]
+    qpos[a:a+3] += R @ offset
+    if qvel is not None:
+        b = model.jnt_dofadr[joint]
+        # Free joint linear velocity is world-frame, angular is body-frame.
+        qvel[b:b+3] += R @ np.cross(qvel[b+3:b+6], offset)
+
+
+def migrate(model, fragments, qpos, qvel=None):
+    """Convert recordings written before fragment joints were centered."""
+    for piece in fragments:
+        center_joint(model, model.body(f"fragment{piece}").id, qpos, qvel)
 
 
 def rebuild(s, order):
@@ -108,6 +136,8 @@ def rebuild(s, order):
         a,b = m.jnt_qposadr[j],m.jnt_dofadr[j]
         d.qpos[a:a+7] = old.qpos[q:q+7]
         d.qvel[b:b+6] = old.qvel[v:v+6]
+        if piece not in s.fragments:
+            center_joint(m, dst, d.qpos, d.qvel)
     s.model, s.data, s.fragments = m, d, order
     s.xyz = d.qpos[:35].reshape(5,7)[:,:3]
     s.rates = d.qvel[:30].reshape(5,6)

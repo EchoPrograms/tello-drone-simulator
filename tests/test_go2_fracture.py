@@ -69,6 +69,29 @@ class FractureTests(unittest.TestCase):
         self.assertGreater(s.rates[4,0], 1.)
         self.assertGreater(abs(s.rates[4,5]-.7), .01)
 
+    def test_fast_guard_spin_preserves_clock_and_ballistic_path(self):
+        s, _ = setup()
+        s.xyz[2] = [0., 0., 1.3]
+        mj.mj_forward(s.model, s.data)
+        before = s.data.geom("rail3_2_0").xpos.copy()
+        fracture(s, {10: (np.array([0., 0., 1.]), .006, 78.4)})
+        d, m = s.data, s.model
+        np.testing.assert_allclose(d.geom("rail3_2_0").xpos, before, atol=1e-9)
+        self.assertEqual(m.dof_bodyid[51], m.body("fragment10").id)
+        # Isolate torque-free rotation. Previously this reset the entire
+        # scene mid-flight, leaving finite positions at the spawn points.
+        d.qpos[-7:-4] = [.3, .3, 1.9]
+        d.qvel[-6:-3] = 0.
+        d.qvel[-3:] = np.array([.6, .4, .69])*240
+        initial = d.qpos[-7:-4].copy()
+        for _ in range(200):
+            mj.mj_step(m, d)
+        self.assertAlmostEqual(d.time, 200*m.opt.timestep)
+        expected = initial + m.opt.gravity*m.opt.timestep**2*200*201/2
+        np.testing.assert_allclose(d.qpos[-7:-4], expected, atol=1e-7)
+        self.assertLess(np.linalg.norm(d.qvel[-3:]), 250.)
+        self.assertFalse(any(w.number for w in d.warning))
+
     def test_parked_drone_under_go2(self):
         s, _ = setup()
         s.sleep(.6)
@@ -80,6 +103,8 @@ class FractureTests(unittest.TestCase):
         self.assertTrue(any("Go2 FR_calf" in str(event) for event in s.net.history))
         self.assertTrue(s.damage.failed[4].any())
         self.assertTrue(np.isfinite(s.data.qpos).all())
+        self.assertAlmostEqual(s.data.time, 2.)
+        self.assertFalse(any(w.number for w in s.data.warning))
 
     def test_snapshot_replay_and_repair(self):
         s, args = setup()

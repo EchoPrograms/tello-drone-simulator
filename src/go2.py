@@ -87,6 +87,8 @@ def assemble(xml, files, fragments=()):
     if fragments:
         from tello_fracture import separate
         separate(world.find("worldbody"), fragments)
+        # Include gyroscopic velocity derivatives for spinning debris.
+        world.find("option").set("integrator", "implicitfast")
     return mj.MjModel.from_xml_string(
         ET.tostring(world, encoding="unicode"), assets=files
     )

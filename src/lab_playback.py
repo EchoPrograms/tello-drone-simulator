@@ -127,6 +127,9 @@ class Playback:
                 self.models[parts] = scene(self.sim.starts,self.config,parts)
             f.fragments = parts
             f.model = self.models[parts]
+            if parts and len(extra) < 2:
+                from tello_fracture import migrate
+                migrate(f.model, parts, f.q)
             for key in ("links", "lost", "reason", "drops", "guard", "bent"):
                 setattr(f, key, np.array(info[key]))
             for tr, details in zip(f.track, info["tracking"]):

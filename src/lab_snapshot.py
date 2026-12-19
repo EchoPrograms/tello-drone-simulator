@@ -120,6 +120,7 @@ def save_state(s, path):
     rec = dict(
         version=2,
         fragments=list(s.fragments),
+        fragment_frame="com",
         state=encode(x),
         profile=s.config,
         mode=s.position_mode,
@@ -204,6 +205,13 @@ def restore(s, path):
     s.sdk_replies = []
     s.hw.jobs = [None] * 5
     mj.mj_setState(s.model, s.data, x, spec)
+    if s.fragments and "fragment_frame" not in r:
+        from tello_fracture import migrate
+        migrate(s.model, s.fragments, s.data.qpos, s.data.qvel)
+        # The cached acceleration and body origins use the previous frame.
+        s.data.qacc_warmstart[-6*len(s.fragments):] = 0
+        mj.mj_forward(s.model, s.data)
+        return
     mj.mj_forward(s.model, s.data)
     for obj, key, value in updates:
         if obj is s.data:

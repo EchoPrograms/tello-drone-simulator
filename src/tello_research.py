@@ -165,7 +165,7 @@ class Recorder:
                     s.data.ctrl.tolist(),
                     s.damage.damaged.tolist(),
                     s.mapped.tolist(),
-                    *([s.fragments] if s.fragments else []),
+                    *([s.fragments, "com"] if s.fragments else []),
                 ],
                 separators=(",", ":"),
             )
@@ -319,6 +319,9 @@ def replay(path, sim, window=None):
             sim.data.time = t
             sim.phase = "Replay / " + phase
             sim.data.qpos[:] = qpos
+            if fragments and len(flags) < 3:
+                from tello_fracture import migrate
+                migrate(sim.model, fragments, sim.data.qpos)
             sim.air.position[:] = est
             sim.air.rotation[:] = rotation
             sim.air.charge[:] = battery
