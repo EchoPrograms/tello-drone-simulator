@@ -87,7 +87,7 @@ python experiment.py lo</pre>
 <tr><td>Drive</td><td>Rotor lag, spin-up, efficiency, wear and asymmetric thrust.</td><td>Measured ESC curves and every aircraft’s actual propeller condition.</td></tr>
 <tr><td>Air and power</td><td>Drag, wake, airflow profiles, charge and power estimates.</td><td>Resolved airflow and a calibrated electrochemical model.</td></tr>
 <tr><td>Navigation</td><td>Downward imagery, pad matches, flow, drift, inertial and range estimates.</td><td>Vendor estimator internals. Perfect positioning explicitly bypasses estimation error.</td></tr>
-<tr><td>Impact</td><td>Contact loads can break guards or motor arms. Debris and airframe recoil. Reset repairs the fleet.</td><td>Plastic deformation and measured strength. The 12 N guard and 32 N arm limits are estimates.</td></tr></table>
+<tr><td>Impact</td><td>Guards can break without disabling flight. Jams clear after 0.35 s upright at rest with rotors clear. Use P to right a drone and T to relaunch. Broken arms require R.</td><td>Plastic deformation and measured strength. The 15 N guard and 40 N arm limits are estimates.</td></tr></table>
 <h2>Land on the bare back</h2>
 <p>Reset, allow the dog to settle, then choose Go2 → Dock 1 (mocap) → Run demo with all aircraft grounded. Drone 1 approaches from above. An external tracking model samples the dog and drone at 50 Hz, adds noise and a frame of latency, and estimates velocity from successive positions.</p>
 <p>The controller rotates the approach error into the aircraft’s odometry frame and sends position targets. It requests landing near the back and checks for solver contact after motor shutdown. No platform, latch or weld holds the aircraft. Motion can dislodge it.</p>

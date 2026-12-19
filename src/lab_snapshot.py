@@ -170,6 +170,8 @@ def restore(s, path):
                 value = 0.0
             elif (name, key) == ("air", "current") and key not in r[name]:
                 value = np.zeros(5)
+            elif (name, key) == ("damage", "settled") and key not in r[name]:
+                value = np.zeros(5)
             elif (name, key) == ("damage", "contacts_now") and key not in r[name]:
                 value = set()
             elif name == "go2" and key in ("attitude", "imu_tick", "acc_lp") and key not in r[name]:

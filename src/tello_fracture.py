@@ -205,7 +205,7 @@ def failures(loads):
         # Equivalent load includes bending at the root. A direct axial
         # strike takes more force than a blow across the end of a lever.
         guard = part < 20
-        limit, lever, stiffness = (12., .036, 3600.) if guard else (32., .039, 11000.)
+        limit, lever, stiffness = (15., .036, 4500.) if guard else (40., .039, 13750.)
         force = np.linalg.norm(wrench[:3])
         equivalent = np.hypot(force, np.linalg.norm(wrench[3:])/lever)
         if equivalent < limit or force < 1e-6:

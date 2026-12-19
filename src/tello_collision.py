@@ -14,6 +14,7 @@ class RotorDamage:
         self.structural = False
         self.failed = np.zeros((5, 4), bool)
         self.damaged = np.zeros(5, bool)
+        self.settled = np.zeros(5)
         self.cutoff = np.full(5, np.inf)
         self.dip = np.zeros((5, 4))
         self.impulse = np.zeros(20)
@@ -155,6 +156,52 @@ class RotorDamage:
         if loads:
             from tello_fracture import failures
             return failures(loads)
+
+    def recoverable(self, sim, i):
+        return self.structural and not any(p >= 20 and (p-20)//4 == i for p in sim.fragments)
+
+    def notice(self, sim, i=None):
+        if i is None:
+            if not self.damaged.any():
+                return "Rotors clear / ready for takeoff"
+            i = np.flatnonzero(self.damaged)[0]
+        if self.recoverable(sim, i):
+            return "Motor jam / settle upright with rotors clear (P to reposition)"
+        return "Rotor damage / reset with R"
+
+    def recover_jams(self, sim):
+        """Release temporary ESC lockouts only after an unobstructed touchdown."""
+        d, m = sim.data, sim.model
+        for i in np.flatnonzero(self.damaged & ~sim.flying):
+            if d.time < self.cutoff[i] or not self.recoverable(sim, i):
+                continue
+            supported = False
+            if (d.xmat[i+1, 8] > .94 and np.linalg.norm(sim.rates[i,:3]) < .08
+                    and np.linalg.norm(sim.rates[i,3:]) < .5):
+                for c in d.contact:
+                    if c.efc_address < 0:
+                        continue
+                    a, b = c.geom
+                    if m.geom_bodyid[a] == i+1:
+                        own, normal = a, -c.frame[2]
+                    elif m.geom_bodyid[b] == i+1:
+                        own, normal = b, c.frame[2]
+                    else:
+                        continue
+                    if self.rotor[own] >= 0:
+                        supported = False
+                        break
+                    supported |= normal > .7
+            self.settled[i] = self.settled[i] + sim.stride*self.dt if supported else 0.
+            if self.settled[i] < .35:
+                continue
+            # Preserve blade wear, guard deformation and all detached bodies.
+            self.failed[i] = self.damaged[i] = False
+            self.cutoff[i] = np.inf
+            self.settled[i] = 0.
+            self.impulse[4*i:4*i+4] = self.rubbing[4*i:4*i+4] = 0.
+            sim.notice = f"Drone {i+1} / rotors clear, ready for takeoff"
+            sim.net.log(i, "rotors clear", detail=sim.notice)
 
     def apply(self, power, now):
         power *= 1 - self.dip

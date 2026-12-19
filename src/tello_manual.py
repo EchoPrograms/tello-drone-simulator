@@ -115,7 +115,7 @@ class Pilot:
             return
         self.notice=""
         if sim.damage.damaged[index]:
-            self.notice="Rotor damage / reset with R"
+            self.notice = sim.damage.notice(sim, index)
             return
         if self.edit:
             self.mode(False)

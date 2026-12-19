@@ -419,7 +419,7 @@ class Window:
             status += "   /   " + sim.notice
         if sim.damage.damaged.any():
             ids=", ".join(str(i+1) for i,damaged in enumerate(sim.damage.damaged) if damaged)
-            status=f"Rotor damage on {ids}   /   R to repair"
+            status = f"Drone {ids} / " + sim.damage.notice(sim)
         if self.pending:
             status = "Starting..."
         label = self.running_item["label"] if self.running_item else self.selected

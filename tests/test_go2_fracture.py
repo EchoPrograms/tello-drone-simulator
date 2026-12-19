@@ -37,7 +37,7 @@ def momentum(s):
 
 class FractureTests(unittest.TestCase):
     def test_contact_severity(self):
-        for speed, guards, arms in [(.55, 0, 0), (2.6, 2, 0), (5.3, 2, 2)]:
+        for speed, guards, arms in [(.55, 0, 0), (2.6, 0, 0), (3.5, 2, 0), (5.3, 2, 0), (6.5, 2, 2)]:
             with self.subTest(speed=speed):
                 s, _ = setup()
                 mass = s.model.body_mass.sum()
@@ -48,9 +48,55 @@ class FractureTests(unittest.TestCase):
                 self.assertEqual(s.damage.failed.sum(), arms)
                 for part in s.fragments:
                     b = s.data.body(f"fragment{part}")
-                    self.assertGreater(np.linalg.norm(b.xipos - s.xyz[4]), .04)
+                    mount = s.xyz[4] + s.data.xmat[5].reshape(3,3) @ s.model.body(f"fragment{part}").pos
+                    self.assertGreater(np.linalg.norm(b.xipos - mount), .01)
                     prefix = "disk" if part >= 20 else "visual_guard"
                     self.assertEqual(s.model.geom(f"{prefix}5_{part%4}").bodyid[0], b.id)
+
+    def test_guard_crash_and_relaunch(self):
+        s, _ = setup()
+        s.sleep(.4)
+        s.takeoff(5)
+        pilot = Pilot(None)
+        pilot.sim = s
+        for _ in range(170):
+            pilot.apply(4,1,0,0,0,6.5)
+            s.sleep(.02)
+            if s.damage.damaged[4]:
+                break
+        self.assertTrue(s.damage.damaged[4])
+        s.sleep(2.)
+        self.assertFalse(s.flying[4])
+        missing = s.fragments
+        self.assertTrue(missing and all(p < 20 for p in missing))
+        self.assertFalse(s.damage.damaged[4])
+        self.assertFalse(s.damage.failed[4].any())
+        self.assertTrue(np.isinf(s.damage.cutoff[4]))
+        s.takeoff(5)
+        self.assertGreater(s.xyz[4,2], .6)
+        self.assertEqual(s.fragments, missing)
+
+    def test_inverted_jam_waits_for_manual_placement(self):
+        s, _ = setup()
+        s.sleep(.4)
+        s.takeoff(5)
+        pilot = Pilot(None)
+        pilot.sim, pilot.index = s, 4
+        for _ in range(170):
+            pilot.apply(4,1,0,0,0,3.5)
+            s.sleep(.02)
+            if s.damage.damaged[4]:
+                break
+        s.sleep(2.)
+        self.assertLess(s.data.xmat[5,8], 0)
+        self.assertTrue(s.damage.damaged[4])
+        pilot.toggle_flight()
+        self.assertIn("upright", pilot.notice)
+        self.assertFalse(s.net.queues[4])
+        pilot.place([.7,0],0)
+        s.sleep(.6)
+        self.assertFalse(s.damage.damaged[4])
+        self.assertTrue(s.fragments)
 
     def test_recoil_and_conservation(self):
         s, _ = setup()
@@ -112,7 +158,7 @@ class FractureTests(unittest.TestCase):
             path = Path(temp)
             save_state(s,path/"initial.json")
             rec = s.recorder = Recorder(path,s,args,"test","centralized",[])
-            launch_at_wall(s,5.3)
+            launch_at_wall(s,6.5)
             s.recorder = None
             rec.close(s)
             saved = s.data.qpos.copy()

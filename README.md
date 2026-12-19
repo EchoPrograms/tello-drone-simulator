@@ -197,9 +197,13 @@ or jam motors. With Go2 enabled, contact forces and bending loads can
 also fracture guards and motor arms, even on parked aircraft. Detached pieces
 carry their own mass and inertia. The solver handles subsequent impacts.
 Arm loss cuts power to that motor. Inspect Events for the part and equivalent
-load. Reset with R to repair the fleet and remove debris.
+load. Missing guards alone do not prevent flight. After a rotor strike,
+let the drone settle upright with all four rotors clear for 0.35 s. If
+flipped, use P to reposition it, then leave Placement. Press T in manual
+mode to take off again. Debris and wear remain. A broken arm requires
+R to repair the fleet and remove debris.
 
-The assumed guard and arm thresholds (12 and 32 N equivalent) and masses
+The assumed guard and arm thresholds (15 and 40 N equivalent) and masses
 (1.1 and 4.2 g per part) are illustrative. A spring approximation returns
 30% of the estimated elastic energy at yield as opposing impulses.
 The model does not resolve crack propagation or individual plastic shards.

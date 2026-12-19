@@ -477,6 +477,8 @@ class SimFlight:
                     raise Finished
 
     def control(self):
+        if self.damage.structural and self.damage.damaged.any():
+            self.damage.recover_jams(self)
         self.safety()
         rotation = self.data.xmat[1:6].reshape(5,3,3)
         self.net.step()
@@ -1026,7 +1028,7 @@ def run(flight,args,name,window):
         if sim.damage.damaged.any() and name not in ("manual","idle"):
             if sim.flying.any():
                 sim.land()
-            window.status="Rotor damage / reset with R"
+            window.status = sim.damage.notice(sim)
             return
         if name != "idle":
             sim.change_routine(plan,args.cycles)
@@ -1116,7 +1118,7 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
     if sim.damage.damaged.any():
         print("Damaged drones:",np.flatnonzero(sim.damage.damaged)+1)
         if window:
-            window.status="Rotor damage / reset with R"
+            window.status = sim.damage.notice(sim)
     elif 100*sim.closest < flight.MIN_SLOT_SEPARATION_CM:
         print(f"WARNING: simulated separation fell below {flight.MIN_SLOT_SEPARATION_CM} cm during flight")
         if window:
