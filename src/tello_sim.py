@@ -128,7 +128,9 @@ def scene(starts,c=None,fragments=(), *, templates=None):
         <light name="daylight" pos="3 1.5 3" dir="-1 -.38 -1" directional="true" castshadow="true"/>
         <light pos="1 0 0" dir="-.5 0 1" directional="true" castshadow="false" diffuse=".46 .45 .43" specular=".12 .12 .12"/>
         {ground}
-        <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .01" pos="0 0 -.009" rgba=".06 .06 .06 1"/>
+        <!-- Extend the collision volume below the floor so the underside
+             cannot trap landing feet against the plane during impact. -->
+        <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .1" pos="0 0 -.099" rgba=".06 .06 .06 1"/>
         <geom group="3" name="pad_surface" type="mesh" mesh="artwork" pos="0 0 .002" material="Original" contype="0" conaffinity="0"/>
         {lab_config.geometry(c)}
         {''.join(bodies)}
@@ -1052,7 +1054,15 @@ def run(flight,args,name,window):
             args.paused = False
             window.paused = True
             window.sync()
-    if (window.record if window else args.record or args.trials>1 or args.compare):
+    automatic = None
+    lab = window if hasattr(window, "start_recording") else None
+    if lab:
+        lab.routine = (name, control, argv)
+        if sim.recorder and name != "idle":
+            sim.recorder.meta["routines"].append(name)
+        elif lab.record and not sim.recorder and name != "idle":
+            automatic = lab.start_recording(automatic=True)
+    elif (window.record if window else args.record or args.trials>1 or args.compare):
         directory=getattr(args,"output_dir",None) or research.folder("flight")
         sim.recorder=research.Recorder(directory,sim,args,name,control,argv)
         if window:
@@ -1064,7 +1074,12 @@ def run(flight,args,name,window):
         sim.incomplete=True
         raise
     finally:
-        if sim.recorder:
+        if lab:
+            # A manual clip can outlive this routine, even if F9 replaced
+            # its automatic recording while the script was running.
+            if automatic is not None and sim.recorder is automatic:
+                lab.finish_recording()
+        elif sim.recorder:
             recorder=sim.recorder
             sim.recorder=None
             recorder.close(sim)

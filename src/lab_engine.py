@@ -88,6 +88,9 @@ class Engine(threading.Thread):
         self.speed = 1.0
         self.record = args.record
         self.latest = None
+        self.routine = None
+        self.record_error = ""
+        self.saving = False
         self.vision_debug = True
         self.frame = None
         self.quit = False
@@ -123,10 +126,61 @@ class Engine(threading.Thread):
     def post(self, action, *args):
         self.actions.put((action, args))
 
+    @property
+    def recording(self):
+        return getattr(getattr(self, "sim", None), "recorder", None)
+
+    def start_recording(self, automatic=False):
+        import tello_research as research
+
+        s = self.sim
+        if self.recording:
+            return
+        name, mode, argv = self.routine or ("idle", self.args.control, [])
+        self.record_error = ""
+        rec = None
+        try:
+            rec = research.Recorder(research.folder("flight"), s, self.args, name, mode, argv)
+            rec.meta["capture"] = "routine" if automatic else "clip"
+            rec.meta["routines"] = [] if name == "idle" else [name]
+            rec.frame(s)
+            s.recorder = rec
+            return rec
+        except Exception as exc:
+            if rec is not None:
+                rec.files.close()
+            self.record_error = f"Recording failed: {exc}"
+            self.messages.append(traceback.format_exc())
+
+    def finish_recording(self):
+        rec = self.recording
+        if rec is None:
+            return
+        self.saving = True
+        self.sim.recorder = None
+        try:
+            rec.close(self.sim)
+            self.latest = rec.path
+            self.messages.append(f"Saved recording to {rec.path}")
+        except Exception as exc:
+            self.record_error = f"Save failed: {exc}"
+            self.messages.append(traceback.format_exc())
+        finally:
+            self.saving = False
+
     def poll(self):
         while not self.actions.empty():
             name, a = self.actions.get()
-            if name == "quit":
+            if name in ("reset", "quit") or (name == "restore" and not self.active):
+                self.finish_recording()
+            if name == "record_video" and hasattr(self, "sim"):
+                self.sim.config["record_video"] = a[0]
+            elif name == "record":
+                if self.recording:
+                    self.finish_recording()
+                elif hasattr(self, "sim") and not self.quit:
+                    self.start_recording()
+            elif name == "quit":
                 self.quit = True
                 self.stop = True
                 self.paused = False
@@ -281,6 +335,7 @@ class Engine(threading.Thread):
                 try:
                     self.execute(self.flight, self.args, name, self)
                 finally:
+                    self.routine = None
                     self.active = False
                     self.manual = False
                     if hasattr(self, "sim"):

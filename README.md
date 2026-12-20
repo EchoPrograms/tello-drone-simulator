@@ -168,12 +168,23 @@ To reproduce the demos, choose **Arrow**, **Centralized** and one cycle. Use **S
    Network shows the selected aircraft's
    recent messages. Events covers the fleet. Performance shows viewer FPS,
    simulated time per wall second, processing load and camera timing.
-5. Press L to land. Open Review or F10 for the last Lab recording.
-   Scrub, step, reverse, adjust speed, jump to command events, compare another
-   flight or export review.mp4. Enable Record video in Settings before a
-   recording to store downward JPEG frames at the recording cadence. Front
-   views in replay are rendered from poses. Legacy recordings still use
-   `--replay DIRECTORY` with the classic viewer.
+5. Click **Record (F9)** to start a clip at any point. **Stop and save (F9)**
+   ends the clip while the simulation continues. A clip spans routine changes
+   until you stop it, reset, restore a snapshot or close Lab. Only simulation
+   time advances the recording. An idle or paused clip can contain one frame.
+6. Open **Recordings** to see saved clips under `sim-runs/flight-*`.
+   Turn on **Auto-record routines** for one recording per routine. A manual
+   clip already running takes precedence. **Include down cameras** saves
+   airborne JPEG frames with new recordings. Front views are reconstructed
+   from poses. The camera column reports whether JPEGs were saved.
+7. End the flight with **Land (L)**. Double-click a recording or use **F10**
+   for the latest. **Ctrl+O** opens a folder, including interrupted runs with
+   complete frames. **Space** plays or pauses. Drag the timeline, step by
+   frame, jump to an event or switch on **Reverse**. Playback speed is
+   independent of simulation speed. Keep reviewing while switching tabs.
+   Use **Recordings → Export MP4** to save a rendered view or **Back to live**
+   to return. Classic recordings use `--replay DIRECTORY`.
+
 
 ### Flying and editing
 
@@ -204,7 +215,7 @@ This changes the surrounding floor, backdrop and map margins independently
 of the interface theme. It preserves the mat, lighting and aircraft cameras.
 Lab remembers this choice when you close the window.
 G toggles estimates, V shows all cameras and X
-cycles the inspector feed. F9 toggles recording for subsequent flights.
+cycles the inspector feed. F9 starts or saves a clip. F10 opens the latest saved recording.
 F11 toggles the presentation view. Environment contains shortcut bindings.
 View switches between light and dark palettes. Use Routines to discover
 repository scripts, edit arguments, reorder, restore defaults or import and
@@ -233,6 +244,10 @@ With all arms attached, a temporary jam clears after 0.35 s upright at rest
 with rotors clear. If flipped, use P to reposition the drone, then leave
 Placement. Press T in manual mode to try again. R repairs the fleet and
 removes debris.
+
+A feet-first landing within 12 degrees of upright on a nearly horizontal
+static surface does not fracture parts from the support reaction. Impacts
+against walls and moving bodies still count. This is a modeling choice.
 
 The assumed guard and arm thresholds (18 and 48 N equivalent) and masses
 (1.1 and 4.2 g per part) are illustrative. A spring approximation returns
@@ -314,7 +329,7 @@ sensor history, estimator covariance, random generators and queued messages.
 Restore from File while idle with the same profile. This continues physical
 state and outstanding commands. The external Python call stack, live client
 connections and video encoder are outside the snapshot. Interrupted recorded
-runs retain flushed data. Open the directory in Review to read complete
+runs retain flushed data. Open the directory with Ctrl+O to read complete
 frames. Save snapshots separately before long experiments.
 
 ### Local integrations

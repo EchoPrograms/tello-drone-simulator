@@ -93,6 +93,21 @@ class RotorDamage:
                        np.flatnonzero(self.relevant[ids[:, 0], ids[:, 1]]))
         if not len(indices):
             return
+        if self.structural and ids is not None:
+            # The landing feet share a flat touchdown. The rigid contact
+            # solver's peak reaction is not a localized arm bending load.
+            # Filter only upward static support in the damage path. A wall,
+            # moving body or a top load still acts on the same aircraft.
+            ix = np.asarray(indices)
+            bodies = model.geom_bodyid[ids[ix]]
+            world = (bodies[:, 0] == 0) | (bodies[:, 1] == 0)
+            if world.any():
+                normal_z = contacts.frame[ix, 2] * np.where(bodies[:, 0] == 0, 1., -1.)
+                body = bodies.max(axis=1)
+                flat = (body <= 5) & (data.xmat[body, 8] >= .9781476)  # within 12 degrees
+                indices = ix[~(world & flat & (normal_z > .995))]
+                if not len(indices):
+                    return
         touched = set()
         loads = {}
         if self.structural and len(indices) >= 3 and hasattr(lab_kernels.native, "wrenches"):

@@ -29,6 +29,7 @@ class Recorder:
         self.start = sim.data.time
         self.last = np.full(5, self.start)
         self.frame_count = 0
+        self.last_frame = None
         self.errors = 0
         self.timeouts = 0
         self.lost_replies = set()
@@ -128,6 +129,9 @@ class Recorder:
 
     def frame(self, s):
         t = round(s.data.time, 4)
+        if self.last_frame == t:
+            return
+        self.last_frame = t
         for i in range(5):
             xyz = s.xyz[i]
             est = s.air.position[i]

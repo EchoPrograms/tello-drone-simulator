@@ -43,7 +43,7 @@ for os in "${targets[@]}"; do
   rm -rf "$dest/src" "$dest/assets"
   mkdir -p "$dest"/{src,assets,docs/media}
   cp docs/media/* "$dest/docs/media/"
-  cp src/*.py "$dest/src/"
+  cp src/*.py src/checkmark.svg "$dest/src/"
   cp assets/tello-pad.png assets/parked-go2.png "$dest/assets/"
   cp README.md BUILD.md requirements.txt "$dest/"
   if [[ $os == linux ]]; then

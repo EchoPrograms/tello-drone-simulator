@@ -15,7 +15,7 @@ from test_go2 import setup
 from go2_panel import Panel
 from lab_engine import snapshot
 from lab_playback import Playback
-from lab_ui import Image, Lab, W
+from lab_ui import Image, W
 from lab_view import Render
 from tello_research import Recorder
 
@@ -149,15 +149,16 @@ def replay():
             sim.sleep(0.1)
         sim.recorder = None
         rec.close(sim)
-        ui = SimpleNamespace(review=Playback(path))
+        review = Playback(path)
         trace = sha256()
         for order in (range(112, 150), range(149, 111, -1)):
             times = []
             for j in order:
                 start = perf_counter()
-                Lab.seek(ui, j)
+                review.get(j)
+                history = review.history(j)
                 times.append(perf_counter() - start)
-                for frame in ui.hist:
+                for frame in history:
                     trace.update(frame.q)
                     trace.update(str(frame.events[-1:]).encode())
             report("Forward seek" if order.step > 0 else "Reverse seek", times, trace)

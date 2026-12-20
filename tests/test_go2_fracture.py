@@ -105,6 +105,18 @@ class FractureTests(unittest.TestCase):
         for field in ("guard_load","dip","failed","rubbing","impulse"):
             np.testing.assert_allclose(getattr(fast,field),getattr(ref,field),atol=1e-12)
 
+    def test_flat_drop_keeps_arms_and_guards(self):
+        s, _ = setup()
+        # Simultaneous drops onto the mat and the surrounding floor.
+        s.xyz[4] = [1., 0., 2.]
+        s.xyz[3] = [2., 0., 2.6]
+        mj.mj_forward(s.model, s.data)
+        s.sleep(1.3)
+        self.assertLess(s.xyz[3:, 2].max(), .03)
+        self.assertFalse(s.fragments)
+        self.assertFalse(s.damage.failed[3:].any())
+        self.assertFalse(s.damage.damaged[3:].any())
+
     def test_contact_severity(self):
         for speed, guards, arms in [(.55, 0, 0), (2.6, 0, 0), (3.5, 2, 0), (5.3, 2, 0), (6.5, 2, 0), (7.5, 2, 2)]:
             with self.subTest(speed=speed):
