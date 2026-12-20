@@ -52,7 +52,7 @@ def pad_texture():
     return PAD_IMAGE.read_bytes()
 
 
-def scene(starts,c=None,fragments=()):
+def scene(starts,c=None,fragments=(), *, templates=None):
     meshes, files = assets()
     tiles,base=lab_config.floor(c)
     if c:
@@ -138,7 +138,7 @@ def scene(starts,c=None,fragments=()):
     </mujoco>"""
     if c and c.get("go2"):
         from go2 import assemble
-        return assemble(xml, files, fragments)
+        return assemble(xml, files, fragments, templates)
     return mj.MjModel.from_xml_string(xml, assets=files)
 
 
@@ -155,7 +155,9 @@ class SimFlight:
         self.hw=None
         self.starts = getattr(args, "starts", PARK_X_CM)
         self.fragments = ()
-        self.model = scene(self.starts,self.config)
+        self.templates = []
+        self.model = scene(self.starts,self.config, templates=self.templates)
+        self.asset_set = self.model
         if self.config:
             # Small body details share display group 5. Contact bodies stay in group 0.
             mask=(self.model.geom_group==2)&(self.model.geom_rbound<.009)

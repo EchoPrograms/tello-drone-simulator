@@ -37,8 +37,76 @@ def momentum(s):
 
 
 class FractureTests(unittest.TestCase):
+    def test_split_matches_full_compile_and_keeps_lighting(self):
+        from tello_sim import scene
+        from tello_fracture import rebuild
+        s, _ = setup()
+        for parts in [(2,), (2,22,24), (2,22,24,7,16,36), (5,)]:
+            rebuild(s, parts)
+            reference = scene(s.starts, s.config, parts)
+            reference.geom_solref[reference.geom_bodyid == 0,1] = 1 - .48*s.config["bounce"]
+            for field in ("body_mass", "body_inertia", "body_ipos", "body_iquat",
+                          "geom_pos", "geom_quat", "geom_size", "geom_bodyid",
+                          "geom_matid", "geom_dataid", "geom_solref", "bvh_aabb",
+                          "mesh_vert", "mesh_face", "dof_invweight0"):
+                np.testing.assert_array_equal(getattr(s.model,field),getattr(reference,field),
+                                              err_msg=field)
+            for field in ("light_diffuse", "light_specular"):
+                np.testing.assert_array_equal(getattr(s.model,field),getattr(s.asset_set,field))
+
+    def test_lighting_survives_fracture_and_late_camera(self):
+        from lab_engine import snapshot
+        from lab_view import Render
+        s, _ = setup()
+        s.sleep(.3)
+        view = Render(s.model, s.config)
+        self.addCleanup(view.close)
+        def frame(r):
+            f = snapshot(s)
+            r.load(f)
+            return r.view(f)[0].copy()
+        before = frame(view)
+        original = view.renderer
+        fracture(s, {2:(np.array([1.,0.,0.]), .004, 24.)})
+        view.rebind(s.model)
+        self.assertIs(view.renderer, original)
+        after = frame(view)
+        late = Render(s.model,s.config,s.asset_set)
+        self.addCleanup(late.close)
+        # A few guard pixels can differ with driver-specific rasterization.
+        self.assertLess(np.abs(before.astype(float)-after).mean(), .1)
+        self.assertLess(np.abs(frame(late).astype(float)-after).mean(), .1)
+
+    def test_contact_batch_matches_solver_reference(self):
+        import lab_kernels
+        from unittest.mock import patch
+        from tello_collision import RotorDamage
+        if not hasattr(lab_kernels.native, "wrenches"):
+            self.skipTest("Optional native contact aggregation is unavailable")
+        s, _ = setup()
+        s.xyz[:,2] = 1.
+        s.xyz[:,:2] = [[0,0],[.12,0],[0,.12],[-.12,0],[0,-.12]]
+        s.rates[:,0] = [1.,.1,-1.,.1,-.4]
+        mj.mj_forward(s.model,s.data)
+        def sample():
+            damage = RotorDamage(s.model)
+            damage.enable_guards(s.model, structural=True)
+            s.data.ctrl[:20] = .21
+            return damage, damage.contacts(s.model,s.data)
+        fast, actual = sample()
+        with patch.object(lab_kernels, "native", None):
+            ref, expected = sample()
+        self.assertTrue(actual)
+        self.assertEqual(list(actual), list(expected))
+        for part in expected:
+            np.testing.assert_allclose(actual[part][0],expected[part][0],atol=1e-12)
+            np.testing.assert_allclose(actual[part][1:],expected[part][1:],atol=1e-12)
+        self.assertEqual(fast.contacts_now,ref.contacts_now)
+        for field in ("guard_load","dip","failed","rubbing","impulse"):
+            np.testing.assert_allclose(getattr(fast,field),getattr(ref,field),atol=1e-12)
+
     def test_contact_severity(self):
-        for speed, guards, arms in [(.55, 0, 0), (2.6, 0, 0), (3.5, 2, 0), (5.3, 2, 0), (6.5, 2, 2)]:
+        for speed, guards, arms in [(.55, 0, 0), (2.6, 0, 0), (3.5, 2, 0), (5.3, 2, 0), (6.5, 2, 0), (7.5, 2, 2)]:
             with self.subTest(speed=speed):
                 s, _ = setup()
                 mass = s.model.body_mass.sum()
@@ -189,7 +257,7 @@ class FractureTests(unittest.TestCase):
             path = Path(temp)
             save_state(s,path/"initial.json")
             rec = s.recorder = Recorder(path,s,args,"test","centralized",[])
-            launch_at_wall(s,6.5)
+            launch_at_wall(s,7.5)
             s.recorder = None
             rec.close(s)
             saved = s.data.qpos.copy()

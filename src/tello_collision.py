@@ -45,6 +45,7 @@ class RotorDamage:
                 if self.structural:
                     for prefix in ("arm", "hub", "disk"):
                         self.members[model.geom(prefix+suffix).id] = motor
+        self.hubs = model.site_pos[model.actuator_trnid[:20,0]]
         self._prepare_pairs(model)
 
     def _prepare_pairs(self,model):
@@ -90,70 +91,94 @@ class RotorDamage:
                 return
             indices = (range(len(contacts)) if ids is None else
                        np.flatnonzero(self.relevant[ids[:, 0], ids[:, 1]]))
+        if not len(indices):
+            return
         touched = set()
         loads = {}
-        for k in indices:
-            c = contacts[k]
-            a, b = c.geom
-            if c.efc_address >= 0:
+        if self.structural and len(indices) >= 3 and hasattr(lab_kernels.native, "wrenches"):
+            # One call per manifold point. Leave friction cone decoding to
+            # MuJoCo, then batch world transforms and root bending moments.
+            ix = np.asarray(indices)
+            ix = ix[contacts.efc_address[ix] >= 0]
+            if not len(ix):
+                return
+            pairs = ids[ix]
+            bodies = model.geom_bodyid[pairs]
+            self.contacts_now = {(min(u,v),max(u,v)) for u,v in bodies.tolist()
+                                 if u and v and u != v}
+            forces = np.empty((len(ix),6))
+            for k, dest in zip(ix,forces):
+                mj.mj_contactForce(model,data,k,dest)
+            loads = lab_kernels.native.wrenches(
+                pairs, contacts.pos[ix], contacts.frame[ix], forces,
+                self.rails, self.members, self.guard_load, self.hubs,
+                data.xpos[1:6], data.xmat[1:6], self.dt)
+            # Only powered rotor strikes need ESC bookkeeping below.
+            motors = self.rotor[pairs]
+            powered = (data.ctrl[:20] >= .025) & ~self.failed.ravel()
+            rows = np.flatnonzero(((motors >= 0) & powered[motors]).any(axis=1))
+            for row in rows:
+                self.strike(data, pairs[row], forces[row,0], touched)
+        else:
+            for k in indices:
+                c = contacts[k]
+                if c.efc_address < 0:
+                    continue
+                a, b = c.geom
                 u, v = int(model.geom_bodyid[a]), int(model.geom_bodyid[b])
-                # Robot self-contact and footfalls have no aircraft endpoint.
                 if 0 < min(u,v) <= 5 and u != v:
                     self.contacts_now.add((min(u,v), max(u,v)))
-            if hasattr(self,"rails") and c.efc_address>=0:
-                if max(self.rails[a],self.rails[b],self.members[a],self.members[b]) < 0:
+                if hasattr(self,"rails"):
+                    if max(self.rails[a],self.rails[b],self.members[a],self.members[b]) < 0:
+                        continue
+                    mj.mj_contactForce(model,data,k,self.force)
+                    for g, sign in ((a,-1),(b,1)):
+                        rail = self.rails[g]
+                        if rail >= 0:
+                            self.guard_load.flat[rail] = min(1,self.guard_load.flat[rail]+max(0,self.force[0]-.2)*self.dt*32)
+                        motor = max(rail,self.members[g])
+                        if self.structural and motor >= 0 and self.force[0] > .45:
+                            from tello_fracture import accumulate
+                            accumulate(loads, model, data, c, sign*self.force[:3], int(motor), rail >= 0)
+                elif not u or not v:
                     continue
-                mj.mj_contactForce(model,data,k,self.force)
-                for g, sign in ((a,-1),(b,1)):
-                    rail = self.rails[g]
-                    if rail >= 0:
-                        self.guard_load.flat[rail] = min(1,self.guard_load.flat[rail]+max(0,self.force[0]-.2)*self.dt*32)
-                    motor = max(rail,self.members[g])
-                    if self.structural and motor >= 0 and self.force[0] > .45:
-                        from tello_fracture import accumulate
-                        accumulate(loads, model, data, c, sign*self.force[:3], int(motor), rail >= 0)
-                if self.rotor[a]<0 and self.rotor[b]<0:continue
-            elif (
-                not model.geom_bodyid[a]
-                or not model.geom_bodyid[b]
-                or c.efc_address < 0
-            ):
-                continue
-            if self.rotor[a] < 0 and self.rotor[b] < 0:
-                continue
-            mj.mj_contactForce(model, data, k, self.force)
-            for g in (a, b):
-                motor = self.rotor[g]
-                if motor < 0 or data.ctrl[motor] < 0.025:
-                    continue
-                i, r = divmod(motor, 4)
-                if self.failed[i, r]:
-                    continue
-                # Tip speed scales approximately with the square root of thrust.
-                self.impulse[motor] += (
-                    max(0, self.force[0]) * self.dt * np.sqrt(data.ctrl[motor] / 0.213)
-                )
-                # Several consecutive blade passes against another airframe can
-                # jam the rotor even if the normal impact impulse is small.
-                if motor not in touched and self.force[0] > 0.015:
-                    self.rubbing[motor] += self.dt
-                    touched.add(motor)
-                severity = max(
-                    self.impulse[motor] / self.JAM_IMPULSE, self.rubbing[motor] / 0.009
-                )
-                if severity < 1:
-                    self.dip[i, r] = max(self.dip[i, r], 0.65 * severity)
-                    continue
-                self.failed[i, r] = True
-                self.damaged[i] = True
-                data.ctrl[motor] = 0
-                print(
-                    f"Rotor strike at {data.time:.3f}s: drone {i + 1}, motor {r + 1} jammed"
-                )
-
+                else:
+                    mj.mj_contactForce(model,data,k,self.force)
+                if self.rotor[a] >= 0 or self.rotor[b] >= 0:
+                    self.strike(data, c.geom, self.force[0], touched)
         if loads:
             from tello_fracture import failures
             return failures(loads)
+
+    def strike(self, data, pair, normal, touched):
+        for g in pair:
+            motor = self.rotor[g]
+            if motor < 0 or data.ctrl[motor] < 0.025:
+                continue
+            i, r = divmod(motor, 4)
+            if self.failed[i, r]:
+                continue
+            # Tip speed scales approximately with the square root of thrust.
+            self.impulse[motor] += (
+                max(0, normal) * self.dt * np.sqrt(data.ctrl[motor] / 0.213)
+            )
+            # Several consecutive blade passes against another airframe can
+            # jam the rotor even if the normal impact impulse is small.
+            if motor not in touched and normal > 0.015:
+                self.rubbing[motor] += self.dt
+                touched.add(motor)
+            severity = max(
+                self.impulse[motor] / self.JAM_IMPULSE, self.rubbing[motor] / 0.009
+            )
+            if severity < 1:
+                self.dip[i, r] = max(self.dip[i, r], 0.65 * severity)
+                continue
+            self.failed[i, r] = True
+            self.damaged[i] = True
+            data.ctrl[motor] = 0
+            print(
+                f"Rotor strike at {data.time:.3f}s: drone {i + 1}, motor {r + 1} jammed"
+            )
 
     def recoverable(self, sim, i):
         return self.structural and not any(p >= 20 and (p-20)//4 == i for p in sim.fragments)

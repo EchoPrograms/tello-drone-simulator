@@ -25,7 +25,7 @@ MODES = {
 }
 
 
-def assemble(xml, files, fragments=()):
+def assemble(xml, files, fragments=(), templates=None):
     """Keep the aircraft first in the joint, body and actuator arrays."""
     world = ET.fromstring(xml)
     dog = ET.parse(MODEL / "go2.xml").getroot()
@@ -84,6 +84,9 @@ def assemble(xml, files, fragments=()):
             rgba="0 0 0 0",
         )
     world.append(sensors)
+    if templates is not None:
+        from tello_fracture import SplitScene
+        templates.append(SplitScene(world, files))
     if fragments:
         from tello_fracture import separate
         separate(world.find("worldbody"), fragments)

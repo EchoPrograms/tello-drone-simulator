@@ -123,8 +123,10 @@ class Playback:
             info = self.tools[j][7]
             parts = tuple(extra[0]) if extra else ()
             if parts not in self.models:
-                from tello_sim import scene
-                self.models[parts] = scene(self.sim.starts,self.config,parts)
+                model = self.sim.templates[0].compile(parts)
+                model.light_diffuse[:] = self.base.model.light_diffuse
+                model.light_specular[:] = self.base.model.light_specular
+                self.models[parts] = model
             f.fragments = parts
             f.model = self.models[parts]
             if parts and len(extra) < 2:
@@ -157,7 +159,7 @@ class Playback:
                         renderer.close()
                         renderer = original
                     if renderer.model is not f.model:
-                        renderer = Render(f.model, self.config)
+                        renderer = Render(f.model, self.config, f.asset_set)
                         renderer.cam = original.cam
                         renderer.light_background = original.light_background
                 renderer.load(f)

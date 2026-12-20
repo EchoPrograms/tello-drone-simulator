@@ -208,19 +208,12 @@ def overlay(img, f, project, history, flags, index):
 
 
 class Render:
-    def __init__(self, model, c):
+    def __init__(self, model, c, assets=None):
         self.c = c
-        self.model = model
-        self.data = mj.MjData(model)
-        self.guards = [
-            model.geom(f"visual_guard{i + 1}_{j}").id
-            for i in range(5)
-            for j in range(4)
-        ]
-        self.attached = (model.geom_bodyid[self.guards] <= 5).reshape(5,4)
-        self.blades = Blades(model)
+        self.assets = model if assets is None else assets
+        self.bind_pose(model)
         self.width = {"Fast": 640, "Balanced": 960, "Fine": 1280}[c["quality"]]
-        self.renderer = mj.Renderer(model, self.width * 9 // 16, self.width)
+        self.renderer = self.camera(self.width * 9 // 16, self.width)
         self.options = mj.MjvOption()
         self.options.geomgroup[3] = 1
         self.mat = "Original"
@@ -246,6 +239,39 @@ class Render:
         self.prev = [None] * 5
         self.front = [None] * 5
         self.last = np.full(5, -9.0)
+
+    def camera(self, height, width):
+        # Upload the original lit texture, even if this camera is first opened
+        # after a break. All fracture models keep the same mesh/material IDs.
+        renderer = mj.Renderer(self.assets, height, width)
+        if self.model is not self.assets:
+            renderer._model = self.model
+        return renderer
+
+    def bind_pose(self, model):
+        self.model = model
+        self.data = mj.MjData(model)
+        self.guards = [
+            model.geom(f"visual_guard{i + 1}_{j}").id
+            for i in range(5)
+            for j in range(4)
+        ]
+        self.attached = (model.geom_bodyid[self.guards] <= 5).reshape(5,4)
+        self.blades = Blades(model)
+
+    def rebind(self, model):
+        """Same asset set, new joint and geom indices. Called with workers idle."""
+        old = self.blades
+        self.bind_pose(model)
+        self.blades.angle[:] = old.angle
+        self.blades.last = old.last
+        self.loaded = self.preview = self.rgb_sample = self.scan_sample = None
+        self.mat = None
+        # Renderer.update_scene reads this reference. Reuse the existing GL
+        # contexts, display lists and textures across topology-only changes.
+        for renderer in (self.renderer, self.video, self.go2_rgb):
+            if renderer is not None:
+                renderer._model = model
 
     def close(self):
         for renderer in (self.go2_rgb, self.video, self.renderer):
@@ -398,8 +424,8 @@ class Render:
         if f.t - self.last[i] + 0.0001 >= 1 / c["video_fps"]:
             self.last[i] = f.t
             if self.video is None:
-                self.video = mj.Renderer(
-                    self.model, c["video_width"] * 9 // 16, c["video_width"]
+                self.video = self.camera(
+                    c["video_width"] * 9 // 16, c["video_width"]
                 )
             self.options.geomgroup[5] = 1
             self.video.update_scene(

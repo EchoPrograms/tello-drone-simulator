@@ -87,7 +87,7 @@ python experiment.py lo</pre>
 <tr><td>Drive</td><td>Rotor lag, spin-up, efficiency, wear and asymmetric thrust.</td><td>Measured ESC curves and every aircraft’s actual propeller condition.</td></tr>
 <tr><td>Air and power</td><td>Drag, wake, airflow profiles, charge and power estimates.</td><td>Resolved airflow and a calibrated electrochemical model.</td></tr>
 <tr><td>Navigation</td><td>Downward imagery, pad matches, flow, drift, inertial and range estimates.</td><td>Vendor estimator internals. Perfect positioning explicitly bypasses estimation error.</td></tr>
-<tr><td>Impact</td><td>Scripts and T can retry takeoff with a jam or missing arm. Only working rotors produce thrust. Sustained tilt or rotation can disarm the drone. P repositions it. R repairs it.</td><td>Plastic deformation and measured strength. The 15 N guard and 40 N arm limits are estimates.</td></tr></table>
+<tr><td>Impact</td><td>Scripts and T can retry takeoff with a jam or missing arm. Only working rotors produce thrust. Sustained tilt or rotation can disarm the drone. P repositions it. R repairs it.</td><td>Plastic deformation and measured strength. The 18 N guard and 48 N arm limits are estimates.</td></tr></table>
 <h2>Land on the bare back</h2>
 <p>Reset, allow the dog to settle, then choose Go2 → Dock 1 (mocap) → Run demo with all aircraft grounded. Drone 1 approaches from above. An external tracking model samples the dog and drone at 50 Hz, adds noise and a frame of latency, and estimates velocity from successive positions.</p>
 <p>The controller rotates the approach error into the aircraft’s odometry frame and sends position targets. It requests landing near the back and checks for solver contact after motor shutdown. No platform, latch or weld holds the aircraft. Motion can dislodge it.</p>
@@ -125,7 +125,7 @@ python experiment.py lo</pre>
 <section><h1>Map the apartment with LiDAR</h1>
 <p>Start the Ubuntu host in Go2. Open Go2 → LiDAR mapping and exploration. Load apartment resets the scene with six rooms and two offset halls. Explore drives the robot for up to 150 simulated seconds. For manual control, choose Map, press Ctrl+M and return to Mapping. Stop saves the current map.</p>
 <img src="go2-mapping.png" alt="Irregular apartment and a live comparison of estimated and reference paths">
-<small>Blue shows SLAM, violet leg odometry, green a loop closure and orange the route. Pose comparison adds the reference path in Lab only. The drift allowance is a heuristic.</small>
+<small>In 3D point cloud, drag to orbit, right-drag to pan and scroll to zoom. Adjust Max Z to hide the ceiling. Occupancy shows SLAM in blue and leg odometry in violet. Pose comparison adds a reference in Lab only.</small>
 <h2>How the robot navigates</h2>
 <p>IMU and stance estimates compensate for motion during a scan. KISS-ICP 1.2.3 registers returns. GTSAM 4.2 adjusts keyframes after a verified revisit. Explore selects viewpoints on a 10 cm grid and sends SDK2 Move commands. The guest receives no true pose or floor plan.</p>
 <p>Low obstacles and glass can escape detection. Stale data or poor registration stop exploration. Go2 → Stop motion requests Stand and blocks commands until released.</p>

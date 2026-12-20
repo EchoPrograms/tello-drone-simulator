@@ -33,6 +33,11 @@ The official Unitree model and SDK2 message types support joint control, state f
 2. Choose **Go2 → LiDAR mapping and exploration → Load apartment**. Confirm to replace the saved room layout and reset the simulation. The apartment fits inside 14 × 10 m. A lounge with a projecting seating bay opens onto the kitchen and two offset halls. The west hall serves the bedroom and bathroom. The east hall serves the study and dining room. Reload this preset to replace an older rectangular layout.
 3. Choose **Explore** for autonomous motion. For manual mapping, choose **Map**, enable **Drive Go2** with **Ctrl+M**, then return to **Mapping** to watch the map. The first scan starts a new map. **Stop** saves it. **End** interrupts UI exploration.
 
+Mapping opens in **3D point cloud**. Drag to orbit, right-drag to pan and
+scroll to zoom. **Max Z** hides high returns so you can see inside rooms.
+Choose **Fit** to reset the camera or **Occupancy** for the route and pose
+overlays. The cloud uses the guest’s estimated scan registration.
+
 ![Go2 exploring the furnished apartment with the measured occupancy grid below the scene](docs/go2-mapping.png)
 
 The guest uses SDK2 on loopback. To run from **Terminal**, enable LiDAR in Go2 and use one command at a time. Press **Ctrl+C** in the terminal to stop a shell-launched run.
@@ -206,11 +211,14 @@ with rotors clear. If flipped, use P to reposition the drone, then leave
 Placement. Press T in manual mode to try again. R repairs the fleet and
 removes debris.
 
-The assumed guard and arm thresholds (15 and 40 N equivalent) and masses
+The assumed guard and arm thresholds (18 and 48 N equivalent) and masses
 (1.1 and 4.2 g per part) are illustrative. A spring approximation returns
 30% of the estimated elastic energy at yield as opposing impulses.
 The model does not resolve crack propagation or individual plastic shards.
-A fracture can briefly pause rendering while the physics model is rebuilt.
+The viewer keeps its lights, mat texture and cameras across fractures.
+A short physics delay can remain when MuJoCo recompiles the changed bodies.
+Run `./tools/go2-python tools/go2_impact_bench.py` to measure contact and
+fracture costs separately.
 
 Lab uses the configured mass for thrust demand and motor
 RPM for current, heating and charge consumption. During descent, a valid

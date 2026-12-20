@@ -139,8 +139,9 @@ class Window:
         model = self.sim.model
         model.geom("pad_surface").matid[0] = model.material(self.sim.mat).id
         camera=self.sim.camera
-        texture=camera.room.apply_view(model,self.sim.mat,camera.maps[self.sim.mat],self.sim.print_png)
-        mj.mjr_uploadTexture(model,self.context,texture)
+        assets = self.sim.asset_set
+        texture=camera.room.apply_view(assets,self.sim.mat,camera.maps[self.sim.mat],self.sim.print_png)
+        mj.mjr_uploadTexture(assets,self.context,texture)
 
     def zoom(self, window, horizontal, vertical):
         self.overview = False

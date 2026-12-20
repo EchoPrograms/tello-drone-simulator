@@ -29,6 +29,7 @@ def snapshot(s):
 
     return SimpleNamespace(
         model=s.model,
+        asset_set=s.asset_set,
         gait=s.dog.mode if s.dog else None,
         loads=tuple(s.dog.state.foot_force) if s.dog else (),
         pitch=s.dog.state.imu_state.rpy[1] if s.dog else 0.,

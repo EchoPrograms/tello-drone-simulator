@@ -512,7 +512,7 @@ class Panel:
         fresh = video and (r.rgb_sample is None or r.rgb_sample[0] != detail)
         if fresh:
             if r.go2_rgb is None:
-                r.go2_rgb = mj.Renderer(r.model, 720, 1280)
+                r.go2_rgb = r.camera(720, 1280)
             r.go2_rgb.update_scene(r.data, "go2_rgb", scene_option=r.options)
             r.go2_rgb.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = False
         if video:

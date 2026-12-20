@@ -49,7 +49,7 @@ def groups(s):
                 "jobs",
             },
         ),
-        ("damage", s.damage, {"rotor", "rails", "members", "relevant", "structural", "always", "pyramidal"}),
+        ("damage", s.damage, {"rotor", "hubs", "rails", "members", "relevant", "structural", "always", "pyramidal"}),
         ("radio", s.radio, {"transport"}),
         ("network", s.net, {"sim", "rng", "lab"}),
         (

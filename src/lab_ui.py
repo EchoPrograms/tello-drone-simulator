@@ -1170,7 +1170,7 @@ class Lab(W.QMainWindow):
             if self.review:
                 # Front views in playback are re-rendered from recorded poses.
                 if self.renderer.video is None:
-                    self.renderer.video = view.mj.Renderer(f.model, 180, 320)
+                    self.renderer.video = self.renderer.camera(180, 320)
                 self.renderer.video.update_scene(
                     self.renderer.data,
                     f"front{i + 1}",
@@ -1293,6 +1293,13 @@ class Lab(W.QMainWindow):
         if f is None:
             self.note.setText(e.status)
             return
+        if (self.renderer is not None and self.renderer.model is not f.model
+                and self.renderer.assets is f.asset_set
+                and hasattr(self.renderer.renderer, "_model")):
+            # Keep displaying the previous image while either GL lane is busy.
+            if self.views_worker.pending or (self.robot and self.robot.sensor_lane.pending):
+                return
+            self.renderer.rebind(f.model)
         if (
             self.renderer is None
             or self.renderer.model is not f.model
@@ -1306,7 +1313,7 @@ class Lab(W.QMainWindow):
             prior = self.renderer.cam if self.renderer else None
             self.camera_views.clear()
             self.renderer = view.Render(
-                f.model, self.review.config if self.review else self.c
+                f.model, self.review.config if self.review else self.c, f.asset_set
             )
             if prior is not None:
                 self.renderer.cam = prior
@@ -1333,7 +1340,10 @@ class Lab(W.QMainWindow):
         r = self.renderer
         r.light_background = self.prefs["light_background"]
         if not self.review and f.t - self.history_time >= 0.095:
-            self.hist.append(f)
+            # A trail needs poses and telemetry, never an old 90 MB model.
+            sample = copy.copy(f)
+            sample.model = None
+            self.hist.append(sample)
             self.history_time = f.t
         if e.manual or self.keys:
             self.controls()

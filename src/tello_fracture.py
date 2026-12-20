@@ -88,6 +88,80 @@ def separate(world, fragments):
         inertia(core, remaining)
 
 
+class SplitScene:
+    """Retain the parsed room and SDK robot. Only edit the aircraft that failed."""
+
+    def __init__(self, xml, files):
+        from copy import deepcopy
+        self.source = deepcopy(xml)
+        # GPU resources are held by the intact model. Keep texture indices,
+        # without duplicating the 48 MiB illuminated print per fragment.
+        tex = self.source.find(".//texture[@name='print']")
+        tex.attrib.pop("file")
+        tex.attrib.update(builtin="flat", width="2", height="2")
+        self.source.find("option").set("integrator", "implicitfast")
+        self.files = {k:v for k,v in files.items() if k != "pad.png"}
+        self.order = ()
+        self.spec = self.fresh()
+        # Resolve mesh resources and prime the compiler before flight.
+        self.spec.compile()
+
+    def fresh(self):
+        spec = mj.MjSpec.from_string(ET.tostring(self.source, encoding="unicode"), assets=self.files)
+        spec.compiler.usethread = False
+        return spec
+
+    def compile(self, order):
+        from copy import deepcopy
+        if order[:len(self.order)] != self.order:
+            # Reverse seeks and snapshot restore can undo or branch a break.
+            self.spec, self.order = self.fresh(), ()
+        spec = self.spec
+        new = order[len(self.order):]
+        touched = {p%20//4 + 1 for p in new}
+        world = ET.Element("worldbody")
+        for i in sorted(touched):
+            world.append(deepcopy(self.source.find(f"worldbody/body[@name='Tello{i}']")))
+        separate(world, tuple(p for p in order if p%20//4+1 in touched))
+        for i in touched:
+            core = spec.body(f"Tello{i}")
+            entry = world.find(f"body[@name='Tello{i}']/inertial")
+            core.mass = float(entry.get("mass"))
+            core.ipos = np.fromstring(entry.get("pos"), sep=" ")
+            core.inertia = [0.,0.,0.]
+            core.fullinertia = np.fromstring(entry.get("fullinertia"), sep=" ")
+        for p in new:
+            node = world.find(f"body[@name='fragment{p}']")
+            entry = node.find("inertial")
+            part = spec.worldbody.add_body(name=node.get("name"),
+                pos=np.fromstring(node.get("pos"),sep=" "), mass=float(entry.get("mass")),
+                fullinertia=np.fromstring(entry.get("fullinertia"),sep=" "), ipos=[0.,0.,0.])
+            part.explicitinertial = True
+            part.add_freejoint()
+            frame = part.add_frame(pos=-part.pos)
+            for geom in node.iter("geom"):
+                name = geom.get("name")
+                spec.delete(spec.geom(name))
+                attrs = {}
+                for key, value in geom.attrib.items():
+                    if key == "type":
+                        attrs[key] = getattr(mj.mjtGeom, "mjGEOM_"+value.upper())
+                    elif key == "mesh":
+                        attrs["meshname"] = value
+                    elif key in ("name","material"):
+                        attrs[key] = value
+                    elif key in ("group","contype","conaffinity"):
+                        attrs[key] = int(value)
+                    else:
+                        values = np.fromstring(value, sep=" ")
+                        if key == "size":
+                            values = np.pad(values,(0,3-len(values)))
+                        attrs[key] = values
+                part.add_geom(**attrs).set_frame(frame)
+        self.order = order
+        return spec.compile()
+
+
 def center_joint(model, body, qpos, qvel=None):
     """Shift an aircraft-origin pose and twist to the fragment COM in place."""
     joint = model.body_jntadr[body]
@@ -111,11 +185,12 @@ def migrate(model, fragments, qpos, qvel=None):
 
 def rebuild(s, order):
     """Append debris after the Go2. No new constraints or solver cost before impact."""
-    from tello_sim import scene
     order = tuple(order)
     if len(set(order)) != len(order) or any(type(i) is not int or not 0 <= i < 40 for i in order):
         raise ValueError("Invalid piece list")
-    m = scene(s.starts, s.config, order)
+    m = s.templates[0].compile(order) if order and s.templates else s.asset_set
+    m.light_diffuse[:] = s.model.light_diffuse
+    m.light_specular[:] = s.model.light_specular
     m.geom_group[(m.geom_group == 2) & (m.geom_rbound < .009)] = 5
     m.geom_solref[m.geom_bodyid == 0,1] = 1 - .48*s.config["bounce"]
     m.cam_fovy[:] = s.model.cam_fovy
@@ -204,7 +279,7 @@ def failures(loads):
         # Equivalent load includes bending at the root. A direct axial
         # strike takes more force than a blow across the end of a lever.
         guard = part < 20
-        limit, lever, stiffness = (15., .036, 4500.) if guard else (40., .039, 13750.)
+        limit, lever, stiffness = (18., .036, 5400.) if guard else (48., .039, 16500.)
         force = np.linalg.norm(wrench[:3])
         equivalent = np.hypot(force, np.linalg.norm(wrench[3:])/lever)
         if equivalent < limit or force < 1e-6:
