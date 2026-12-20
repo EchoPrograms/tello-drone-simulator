@@ -2,7 +2,13 @@
 
 [Operator and simulation guide (PDF)](docs/go2-guide.pdf) · [Performance measurements](docs/performance.md)
 
-This local Linux fork runs one free-base Go2 and five Tellos in the same MuJoCo scene. Start from this directory with one Lab window open at a time.
+[![Go2 walking, an orbit around a LiDAR survey and a drone landing on the robot](docs/media/go2-preview.gif)](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/go2-v1.0.0-preview.1/go2-lab.mp4)
+
+[Full demo · 35 seconds](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/go2-v1.0.0-preview.1/go2-lab.mp4) · [Camera docking · 16 seconds](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/go2-v1.0.0-preview.1/docking.mp4) · [Linux x64 preview](https://github.com/EchoPrograms/tello-drone-simulator/releases/tag/go2-v1.0.0-preview.1)
+
+Run a free-base Go2 and five Tellos in one MuJoCo scene. The demo shows **Walk** with RGB and LiDAR, switches to a saved apartment survey at 0:06, then follows the camera docking routine at 0:18.
+
+Extract the full Linux archive to a writable location and keep the sibling folders together. From the extracted `tello-go2` directory, run one Lab window at a time. On first launch choose your trusted **drone-swarm-research** checkout. Linux needs Bubblewrap, system Python 3, X11 or XWayland, OpenGL and EGL. No physical robot is required.
 
 ```sh
 ./go2-lab
@@ -28,6 +34,8 @@ Try the simulation examples in /lab/examples after checking the sensors. Use DDS
 The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on odometry drift, service coverage and timing.
 
 ## Dock drone 1 by camera
+
+[![Drone 1 settles onto the parked Go2 with its downward image at right](docs/media/docking.png)](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/go2-v1.0.0-preview.1/docking.mp4)
 
 Reset in the Laboratory with **Original** mat, **Realistic** positioning and
 all five aircraft grounded. In the **Go2** tab choose **Dock 1 (camera)** and
@@ -61,7 +69,11 @@ The interactive view samples up to 250,000 measured points. The archive
 keeps all accepted returns at their original precision after registration.
 Start a new survey or replay recorded scans to replace an old grid-aligned cloud.
 
-![Go2 exploring the furnished apartment with the measured occupancy grid below the scene](docs/go2-mapping.png)
+![Furnished apartment and its registered LiDAR survey in the Mapping tab](docs/go2-mapping.png)
+
+[![Height-colored registered returns in the 3D point cloud view](docs/media/point-cloud.png)](docs/media/point-cloud.png)
+
+The video orbits 250,000 registered returns from a saved simulated survey. The full-screen cut enlarges the cloud widget. You can inspect an existing map with the host offline. A new survey requires the guest.
 
 The guest uses SDK2 on loopback. To run from **Terminal**, enable LiDAR in Go2 and use one command at a time. Press **Ctrl+C** in the terminal to stop a shell-launched run.
 
@@ -93,14 +105,14 @@ The Linux launchers build a local extension in `build/local` on first use when a
 ./tools/guide  # rebuild the PDF with Chromium
 ```
 
-## Upstream Tello simulator
+## Drone-only edition
 
-https://github.com/user-attachments/assets/52db66f0-bc52-44fe-b7b9-8e82de86105c
+For the standalone drone simulator and Windows builds, see [main](https://github.com/EchoPrograms/tello-drone-simulator/tree/main). The following reference covers the drone controls shared with that edition.
 
 Fly five simulated Tello drones in MuJoCo with a downward camera, OpenCV
 position tracking and formation scripts from your own drone-swarm-research checkout.
 
-## Quick start
+## Drone-only quick start
 
 From a local build, start `./build/linux/tello-sim` or `build\windows\TelloSimulator.exe`.
 If you have an archive, extract it to a writable folder first. Python is included.

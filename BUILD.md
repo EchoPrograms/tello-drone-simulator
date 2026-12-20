@@ -1,4 +1,18 @@
-# Building the simulator
+# Go2 Linux preview
+
+The Go2 release has its own launcher and packaging path. To use the prebuilt preview, extract the complete archive and run `./tello-go2/go2-lab` from the extracted root. The optional Docker host is built separately on first use.
+
+To reproduce the archive from a working Linux x64 SDK workspace, use the sibling directories and packages described in [README.md](README.md). Check out Unitree MuJoCo at `1eb6642e`, Unitree SDK2 Python at `814556d1` and Cyclone DDS at `abb064e3`. Install the DDS libraries under `../dds`. Use the bundled CPython 3.10 runtime under `build/linux/runtime`, Git LFS media, a C compiler and a sibling `../.venv` with cyclonedds 0.10.2, pyte 0.8.2 and wcwidth 0.2.13. Run from a clean checkout.
+
+```sh
+./tools/go2-python -m unittest discover -s tests
+./tools/package-go2
+```
+
+The archive and checksum are written under `build/`. The package includes the Go2 model, SDK2 Python, DDS runtime, Lab runtime, host build scripts and their license files. It excludes local sessions, maps, SSH keys, the Docker image and the separate drone research checkout.
+
+## Drone-only build reference
+
 
 Both x86-64 targets build on a Linux x86-64 host. For Windows development,
 use WSL2 with a Linux checkout or cross-compile from Linux. Run commands

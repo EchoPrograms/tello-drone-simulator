@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Assemble a Linux x86-64 distribution from a working Go2 SDK workspace.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+root="$stage/tello-go2-linux-x64"
+app="$root/tello-go2"
+mkdir -p "$app/build/linux" "$app/build/local" "$root/dds/lib" "$root"/{unitree_mujoco,unitree_sdk2_python}
+for video in docs/media/*.mp4; do
+    if grep -aq '^version https://git-lfs.github.com/spec/v1' "$video"; then
+        echo "Missing $video. Run git lfs pull." >&2
+        exit 1
+    fi
+done
+git ls-files -z src tools robot tests docs assets go2-lab README.md BUILD.md requirements.txt FLIGHT_AUDIT.md |
+    tar --null -T - -cf - | tar -xf - -C "$app"
+tar --exclude=__pycache__ --exclude='*.pyc' -C build/linux -cf - runtime | tar -xf - -C "$app/build/linux"
+./tools/go2-kernels
+cp build/local/_go2_kernels.so "$app/build/local/"
+git -C ../unitree_mujoco archive HEAD LICENSE unitree_robots/go2 | tar -xf - -C "$root/unitree_mujoco"
+git -C ../unitree_sdk2_python archive HEAD LICENSE README.md setup.py unitree_sdk2py | tar -xf - -C "$root/unitree_sdk2_python"
+cp -a ../dds/lib/libddsc.so* "$root/dds/lib/"
+cp ../cyclonedds/{LICENSE,NOTICE.md} "$root/dds/"
+# Copy only the runtime imports and their distribution metadata.
+site=lib/python3.10/site-packages
+mkdir -p "$root/.venv/$site"
+(
+    cd "../.venv/$site"
+    tar --exclude=__pycache__ --exclude='*.pyc' -cf - cyclonedds.libs \
+      {cyclonedds,rich,rich_click,click,pygments,mdurl,pyte,wcwidth}{,-*.dist-info} \
+      markdown_it markdown_it_py-*.dist-info
+) | tar -xf - -C "$root/.venv/$site"
+{
+    echo 'Extract the entire folder. Run ./tello-go2/go2-lab and select your drone-swarm-research checkout.'
+    echo 'See tello-go2/README.md for requirements and guest setup.'
+    echo
+    git rev-parse HEAD
+    for component in unitree_mujoco unitree_sdk2_python cyclonedds; do
+        echo "https://github.com/$(git -C "../$component" remote get-url origin | sed -E 's@^.*github.com[:/]@@;s@.git$@@')/tree/$(git -C "../$component" rev-parse HEAD)"
+    done
+} >"$root/START-HERE.txt"
+tar -C "$stage" -cf - tello-go2-linux-x64 | gzip -1 >"$stage/app.tar.gz"
+mv "$stage/app.tar.gz" build/tello-go2-linux-x64.tar.gz
+(cd build && sha256sum tello-go2-linux-x64.tar.gz >go2-SHA256SUMS)
