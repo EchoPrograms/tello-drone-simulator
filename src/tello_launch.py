@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 RESEARCH = repository()
 FORMATIONS = ("arrow", "column", "diamond", "echelon", "square", "wave", "line_hold")
 DEMO = "Simulator collision demo"
-FILES = (DEMO, "main.py", "hover_test.py", "movement_test.py", "Simulator hover check")
+CIRCLE = "Simulator Go2 circle flyby"
+FILES = (DEMO, CIRCLE, "main.py", "hover_test.py", "movement_test.py", "Simulator hover check")
 MODES = ("centralized", "decentralized")
 
 
@@ -21,6 +22,8 @@ def preset(name):
         return dict(label=name.capitalize(), file="main.py", args=f"--formation {name}")
     if name in ("hover_test", "movement_test"):
         return dict(label=name + ".py", file=name + ".py", args="")
+    if name == "circle-flyby":
+        return dict(label="Circle flyby", file=CIRCLE, args="")
     if name == "collision-demo":
         return dict(label="Crash test", file=DEMO, args="")
     if name == "hover-check":
@@ -61,6 +64,10 @@ def extra_args(opts):
 def resolve(item, control):
     file = item["file"]
     words = shlex.split(item["args"])
+    if file == CIRCLE:
+        if words:
+            raise ValueError("Circle flyby takes no arguments.")
+        return "circle-flyby", control, words
     if file == DEMO:
         if words:
             raise ValueError("The collision demo takes no arguments.")

@@ -57,6 +57,14 @@ _DOG_FACES = [
 ]
 
 
+# These nested markings only exist on the synthetic grayscale dog silhouette.
+_CORNERS = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+_MARKED_DOG = _DOG_FACES + [
+    (np.column_stack((_CORNERS * r, np.full(4, 0.062))), gray)
+    for r, gray in ((0.089, 244.), (0.061, 12.), (0.029, 244.))
+]
+
+
 class Hardware:
     def __init__(self, s, config, seed):
         self.s = s
@@ -360,7 +368,8 @@ class Hardware:
             # Occlude the pad in the synthetic grayscale camera using the
             # moving trunk and head. No dog pose goes to the estimator.
             base = s.data.body("base_link")
-            for corners, gray in _DOG_FACES:
+            faces = _MARKED_DOG if s.circle is not None else _DOG_FACES
+            for corners, gray in faces:
                 poly = project(corners @ base.xmat.reshape(3,3).T + base.xpos)
                 if poly is not None:
                     cv.fillConvexPoly(img, poly, gray)
@@ -402,11 +411,13 @@ class Hardware:
         t = s.data.time
         if self.pending[i] is not None and t + 1e-8 >= self.pending[i][0]:
             stamp = self.pending[i][1]
-            captured = self.pending[i][5]
+            attitude_at_capture, captured = self.pending[i][4:6]
             tr, fix, flow, ms = (self.jobs[i] or self.analyze(i)).result()
             self.ms[i] += ms
             self.pending[i] = self.jobs[i] = None
             s.trackers[i] = tr
+            if s.circle is not None and s.mapped[i]:
+                s.circle.observe(s, i, tr.frame, captured, attitude_at_capture, stamp)
             if not s.pad_enabled[i] or stamp < s.pad_since[i]:
                 fix = None
                 tr.state = "Flow" if flow is not None else "IMU"

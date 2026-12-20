@@ -195,6 +195,7 @@ class SimFlight:
         self.central = False
         self.flying = np.zeros(5,dtype=bool)
         self.yaw_goal = np.zeros(5)
+        self.circle = None
         self.phase = "Ready"
         self.output = None
         self.commanded = False
@@ -371,7 +372,7 @@ class SimFlight:
             if not perfect:
                 if self.hw:self.hw.filters.height()
                 else:air.correct_height(height)
-        if perfect and not (self.viewer and self.viewer.vision_debug):
+        if perfect and self.circle is None and not (self.viewer and self.viewer.vision_debug):
             return
         self.camera.record(self.data.time,self.data.cam_xpos[self.down_ids],self.data.cam_xmat[self.down_ids])
         if self.hw:
@@ -856,7 +857,7 @@ def main():
     if hasattr(flight,"LAUNCH_SPOTS"):
         parser.set_defaults(entry_rounds=2, starts=[(spot["x"],spot["y"]) for spot in flight.LAUNCH_SPOTS])
     names = sorted(flight.SLOT_OFFSETS)+["hover_test","movement_test","hover-check"]
-    parser.add_argument("formation",choices=names+["collision-demo","line_hold"],nargs="?")
+    parser.add_argument("formation",choices=names+["collision-demo","circle-flyby","line_hold"],nargs="?")
     parser.add_argument("--hover-check",action="store_true",help="Compare 30 s simulated hover with recorded sensor data")
     parser.add_argument("--underside",action="store_true",help="Inspect the first drone from beneath")
     parser.add_argument("--manual",action="store_true",help="Open the placement and manual flight panel")
@@ -1089,6 +1090,9 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
         elif name=="go2-dock":
             from go2_motion import dock
             dock(sim)
+        elif name=="circle-flyby":
+            from go2_circle import demo
+            demo(sim)
         elif name=="collision-demo":
             tello_collision.demo(sim)
         elif name.endswith(".py"):

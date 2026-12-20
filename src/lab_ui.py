@@ -179,7 +179,7 @@ class Lab(W.QMainWindow):
         self.prefs = (
             json.loads(self.ui_path.read_text()) if self.ui_path.exists() else {}
         )
-        self.scripts = layout.lab_routines(layout.load(names))
+        self.scripts = layout.lab_routines(layout.load(names), self.c.get("go2"))
         self.src = study.revision()
         theme(self.prefs.get("light", False))
         self.status = title("Initializing")
@@ -805,7 +805,7 @@ class Lab(W.QMainWindow):
 
     def layout_update(self, data, index=-1):
         try:
-            layout.lab_routines(data)
+            layout.lab_routines(data, self.c.get("go2"))
             layout.save(layout.CONFIG, data)
         except (ValueError, OSError) as ex:
             return error(ex)
