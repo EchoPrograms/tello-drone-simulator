@@ -1,6 +1,8 @@
 # Tello Simulator
 
-https://github.com/user-attachments/assets/b8e97a90-6be7-4fc3-bf41-3139b05e8959
+[![Arrow flight, the five camera feeds and a slow-motion guard fracture](docs/media/flight.gif)](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.3.0/lab.mp4)
+
+[Full demo · 35 seconds](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.3.0/lab.mp4) · [Crash test · 13 seconds](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.3.0/collision.mp4) · [Linux and Windows downloads](https://github.com/EchoPrograms/tello-drone-simulator/releases/tag/v1.3.0)
 
 Fly five simulated Tello drones in MuJoCo with a downward camera, OpenCV
 position tracking and formation scripts from your own drone-swarm-research checkout.
@@ -35,7 +37,7 @@ The Lab requires the new Qt runtime even if you already have version 1.1.
 
 ### Inside Tello Lab
 
-https://github.com/user-attachments/assets/d972ef73-9b22-43c3-aef9-b91c89c5ff81
+The demo switches to **Vision** at 0:04, compares estimated and actual trails at 0:09 and follows the red drone at 0:15. The crash test starts at 0:22.
 
 ![Follow view centered on the red Tello with its processed downward camera on the right and five live aircraft readings below](docs/media/fleet.png)
 
@@ -44,9 +46,9 @@ https://github.com/user-attachments/assets/d972ef73-9b22-43c3-aef9-b91c89c5ff81
 | [![Five downward camera views showing raw, processed, threshold and optical flow images beside a plan view](docs/media/vision.png)](docs/media/vision.png) | [![Actual and estimated flight trails above the position error graph for all five drones](docs/media/telemetry.png)](docs/media/telemetry.png) |
 | Press **V** to compare camera processing across aircraft. | Open **Telemetry** and select **Position error (m)** to compare tracking accuracy. |
 
-The main demo opens with **Arrow**, then runs **Diamond** and **Square**. Choose **Centralized** and one cycle to try each formation. Use **Shift+B** for the light background and enable **Actual trail** under **Overlays**.
+The earlier formation walkthrough covers **Arrow**, **Diamond** and **Square**. Choose **Centralized** and one cycle to try each formation. Use **Shift+B** for the light background and enable **Actual trail** under **Overlays**.
 
-[Watch the five-drone collision and slow-motion replays](#rotor-strikes-and-collision-demo)
+https://github.com/user-attachments/assets/b8e97a90-6be7-4fc3-bf41-3139b05e8959
 
 ### First flight
 
@@ -379,6 +381,12 @@ a private network namespace and a read-only checkout. Windows has no OS sandbox.
 transport, device discovery, packet capture or physical aircraft are involved.
 
 ## Rotor strikes and collision demo
+
+[![A separated guard and the damaged yellow aircraft during a simulated wall impact](docs/media/fracture.png)](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.3.0/collision.mp4)
+
+The [crash demo](https://github.com/EchoPrograms/tello-drone-simulator/releases/download/v1.3.0/collision.mp4) starts with **K** in Perfect positioning mode, seed 42. At 0:08 it cuts to a separate wall test with an initial velocity of 7 m/s forward and 3 m/s sideways. Two guards and one arm fracture. Each frame of the close-up represents 2 ms of simulated time.
+
+### Earlier staged collision
 
 https://github.com/user-attachments/assets/a7fa0980-7710-46d5-9c2d-98665eb7ff2a
 
