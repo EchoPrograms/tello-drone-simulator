@@ -23,6 +23,18 @@ class FlightPresets(unittest.TestCase):
         existing = settings.defaults(["collision-demo"])
         self.assertEqual(len(settings.lab_routines(existing)["scripts"]), 1)
 
+    def test_retired_flyby_layout(self):
+        data = settings.defaults(["arrow", "collision-demo"])
+        data.update(circle_added=True, crash_test_added=True)
+        data["scripts"][0]["label"] = "Circle flyby"
+        expected = data["scripts"].copy()
+        data["scripts"].insert(1, dict(file="Simulator Go2 circle flyby", label="Custom", args=""))
+        settings.lab_routines(data)
+        self.assertNotIn("circle_added", data)
+        self.assertEqual(data["scripts"], expected)
+        with self.assertRaises(ValueError):
+            launcher.preset("circle-flyby")
+
     def test_override_controller(self):
         a = launcher.preset("column")
         b = dict(a, args="--formation column --control decentralized")

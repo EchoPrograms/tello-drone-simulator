@@ -314,9 +314,6 @@ class Link:
             self.pending_ping[i] = False
             if s.flying[i] and s.radio.receive(i, self.now, kind):
                 self.log(i, "keepalive")
-        elif kind == "circle-stage":
-            if s.circle is not None and s.flying[i] and s.radio.receive(i, self.now, kind):
-                s.circle.stage(s, i, data)
         elif kind == "race" and s.flying[i]:
             from tello_collision import RACE, steer
             if s.phase == RACE and s.radio.receive(i, self.now, kind):

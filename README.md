@@ -429,18 +429,6 @@ a private network namespace and a read-only checkout. Windows has no OS sandbox.
 transport, device discovery, packet capture or physical aircraft are involved.
 The Go2 dashboard and its ROS graph are independent of this lab.
 
-## Circle flyby in Go2 Lab
-
-Select the **Original** mat, choose **Circle flyby** below **Crash test**
-and press **Return**. All five drones localize on the mat and circle a
-fixed waypoint at X −1.0 m, Y +1.25 m in the mat frame. Moving the Go2
-does not change the route. The downward cameras show the bare robot.
-
-The fleet circles once, then flies another lap with one swoop per aircraft
-around the perimeter. The drones return toward their starting positions and
-land. Use **Land (L)** to stop early. This routine runs entirely inside
-the simulator.
-
 ## Continuous crash test
 
 Select **Crash test (K)** under Routines and click Run, or press **K**.

@@ -3,7 +3,7 @@
 import json
 import re
 import shlex
-from tello_launch import MODES, DEMO, CIRCLE, FILES, RESEARCH, preset, resolve
+from tello_launch import MODES, DEMO, FILES, RESEARCH, preset, resolve
 import os
 import tempfile
 from pathlib import Path
@@ -44,7 +44,7 @@ def defaults(names):
     )
 
 
-def lab_routines(data, go2=False):
+def lab_routines(data):
     """Upgrade old Lab layouts once. Respect later removals and custom labels."""
     validate(data)
     if not data.get("crash_test_added"):
@@ -52,12 +52,6 @@ def lab_routines(data, go2=False):
         if not any(item["file"] == DEMO for item in items):
             items.insert(6, preset("collision-demo"))
         data["crash_test_added"] = True
-    if go2 and not data.get("circle_added"):
-        items = data["scripts"]
-        if not any(item["file"] == CIRCLE for item in items):
-            row = next((i+1 for i, item in enumerate(items) if item["file"] == DEMO), 6)
-            items.insert(row, preset("circle-flyby"))
-        data["circle_added"] = True
     return data
 
 
@@ -69,6 +63,12 @@ def validate(data):
         or not isinstance(data.get("scripts"), list)
     ):
         raise ValueError("Expected a Tello layout.")
+    # Retire the built-in by ID, preserving custom labels and script order.
+    data.pop("circle_added", None)
+    data["scripts"][:] = [
+        item for item in data["scripts"]
+        if not isinstance(item, dict) or item.get("file") != "Simulator Go2 circle flyby"
+    ]
     for key, value in NAV_DEFAULTS.items():
         data.setdefault(key, value)
     if (
@@ -309,7 +309,6 @@ def edit(names, control, navigation=None):
                 "main.py": "Example   --formation column --preflight --staggered-takeoff\nOptional   --control centralized --scatter-first    |    Echelon supports --fleet-size 2",
                 "hover_test.py": "Example   --ip 192.168.0.102   (simulated aircraft 2)",
                 "movement_test.py": "This script takes no arguments.",
-                CIRCLE: "Go2 Lab only. Fixed mat orbit and five simulated swoops.",
                 DEMO: "Five simulated drones fly at full speed toward random mat points until stopped.",
                 FILES[-1]: "Built-in simulator diagnostic. No arguments.",
             }.get(file, "Standalone Python file in the offline flight environment.")
@@ -318,7 +317,7 @@ def edit(names, control, navigation=None):
             _, _, words = resolve(current(), mode.get())
             preview.set(
                 shlex.join(["python", file, *words])
-                if file not in (DEMO, CIRCLE, FILES[-1])
+                if file not in (DEMO, FILES[-1])
                 else file
             )
         except ValueError as exc:
