@@ -9,6 +9,7 @@ import numpy as np
 import cv2
 from PySide6 import QtCore as Q
 
+from go2_cloud import Cloud
 from go2_bridge import disconnected_status
 from lab_dialogs import button
 from lab_style import W, G, toolbar
@@ -72,6 +73,22 @@ class Mapping:
         self.history = deque(maxlen=18000)
         self.view = W.QComboBox()
         self.view.addItems(["Occupancy", "Raw scan", "Registered scan", "ICP features", "Pose comparison"])
+        self.view.addItem("3D point cloud")
+        self.view.setCurrentIndex(5)
+        self.cloud = Cloud()
+        self.display = W.QStackedWidget()
+        self.display.addWidget(self.preview)
+        self.display.addWidget(self.cloud)
+        self.height = W.QDoubleSpinBox()
+        self.height.setRange(.1, 3.)
+        self.height.setDecimals(1)
+        self.height.setSingleStep(.1)
+        self.height.setValue(self.cloud.limit)
+        self.height.setPrefix("Max Z  ")
+        self.height.setSuffix(" m")
+        self.height.setAccessibleName("Maximum displayed point height in metres")
+        self.height.valueChanged.connect(self.set_height)
+        self.fit = button("Fit", self.cloud.reset)
         self.view.setAccessibleName("Mapping display")
         self.view.currentIndexChanged.connect(self.redraw)
         self.legend = W.QLabel()
@@ -83,8 +100,8 @@ class Mapping:
         self.clear.setEnabled(False)
         self.tab = column(
             toolbar(self.apartment, None, self.mapper, self.explore, self.cancel, self.clear,
-                    None, self.record, None, self.view),
-            self.preview,
+                    None, self.record, None, self.view, self.height, self.fit),
+            self.display,
             self.status,
             self.legend,
         )
@@ -96,6 +113,8 @@ class Mapping:
     def reset_preview(self):
         self.source = self.size = self.modified = None
         self.history.clear()
+        self.cloud.clear()
+        self.display.setCurrentWidget(self.preview)
         self.preview.setText("No map yet")
         self.preview.setToolTip("")
         self.legend.clear()
@@ -116,7 +135,6 @@ class Mapping:
             return
         self.reset_preview()
         self.clear.setEnabled(False)
-        self.view.setCurrentIndex(0)
         self.view.setEnabled(False)
         self.last_read = 0.
         if archive:
@@ -145,6 +163,10 @@ class Mapping:
         self.reset_preview()
         self.clear.setEnabled(False)
         self.modified = self.mtime()
+        world = self.path.with_name("world.npz")
+        if world.is_file():
+            # The first cloud of a new survey can precede its full archive.
+            self.cloud.skip_stamp = self.cloud.stamp = world.stat().st_mtime_ns
         self.preview.setText("Waiting for the first scan…")
         self.status.setText("Connecting to the Ubuntu guest…")
         script = "explore" if explore else "map_rooms"
@@ -170,7 +192,7 @@ class Mapping:
 
     def finished(self, code, _):
         self.output()
-        self.last_read = 0.
+        self.redraw()
         if self.exploring and not self.stopping:
             self.panel.stand()
         self.exploring = self.stopping = False
@@ -190,13 +212,22 @@ class Mapping:
         except OSError:
             return None
 
+    def set_height(self, value):
+        self.cloud.limit = value
+        self.cloud.update()
+
     def redraw(self):
+        self.fit.setVisible(self.view.currentIndex() == 5)
+        self.height.setVisible(self.view.currentIndex() == 5)
         self.modified = None
         self.last_read = 0.
 
     def diagnostics(self, image, running):
         mode = self.view.currentIndex()
         self.legend.setText("Light floor   ·   Dark obstacles   ·   Gray unknown   ·   Blue SLAM   ·   Violet leg odometry   ·   Green closure   ·   Orange route")
+        if mode == 5:
+            self.legend.setText("No 3D returns available   ·   Showing occupancy")
+            return image
         if not mode:
             return image
         with np.load(self.path.with_name("diagnostics.npz"), allow_pickle=False) as d:
@@ -229,7 +260,8 @@ class Mapping:
             key = ("raw", "registered", "features")[mode-1]
             points = d[key]
             if mode > 1:
-                points = points-pos
+                points = points.copy()
+                points[:,:2] -= pos[:2]
             canvas = np.full((640, 880, 3), (28,32,36), np.uint8)
             for r in (100,200,300):
                 cv2.circle(canvas, (440,320), r, (64,71,76))
@@ -265,7 +297,7 @@ class Mapping:
         self.clear.setEnabled(not running and (modified is not None or any(
             self.path.with_name(name).is_file() for name in OUTPUTS[:-1])))
         self.view.setEnabled(modified is not None)
-        if not running and modified is None and self.source is not None:
+        if not running and modified is None and (self.source is not None or self.cloud.stamp is not None):
             self.reset_preview()
         if not running:
             if not connected:
@@ -276,6 +308,22 @@ class Mapping:
                 self.connection_notice = False
                 self.status.setText("Map while driving manually, or select Explore for autonomous motion.")
                 self.status.setToolTip("")
+        if modified and self.view.currentIndex() == 5:
+            world = self.path.with_name("world.npz")
+            try:
+                stamp = world.stat().st_mtime_ns if world.exists() else None
+                if self.modified != modified or stamp != self.cloud.stamp:
+                    n = self.cloud.read(self.path.parent, running)
+                    if n:
+                        self.display.setCurrentWidget(self.cloud)
+                        self.modified = modified
+                        self.legend.setText(f"{n:,} LiDAR points   ·   Height in metres   ·   Drag to orbit   ·   Right drag to pan   ·   Scroll to zoom" +
+                                            ("   ·   White live scan" if len(self.cloud.scan) else ""))
+            except (ValueError, OSError, KeyError):
+                pass  # Older surveys can still display the occupancy image.
+            if self.display.currentWidget() is self.cloud:
+                return
+        self.display.setCurrentWidget(self.preview)
         if modified and modified != self.modified:
             image = G.QPixmap()
             try:

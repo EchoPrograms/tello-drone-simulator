@@ -28,7 +28,9 @@ The [Unitree point layout](https://github.com/unitreerobotics/unilidar_sdk2/blob
 
 The display selector changes visualization only. Raw scan shows returns before deskew, rotated to body axes at the sensor origin. Registered scan shows the corrected cloud in map axes. ICP features shows the downsampled points used for registration. Pose comparison aligns the first simulator and estimated poses in Lab, then displays horizontal and heading error at approximately the scan timestamp. The dashed reference never enters guest storage. It requires a live run and uses the nearest available display samples.
 
-The occupancy grid has 10 cm cells. A red arrow shows estimated pose. Blue tracks the corrected trajectory, violet leg odometry, green accepted revisits and orange the route. The violet radius is a heuristic drift allowance, without a calibrated confidence level. It can underestimate accumulated error.
+**3D point cloud** opens the saved guest voxel centers in their estimated map frame. During mapping the newest registered scan appears in white. Height controls the color of the accumulated returns. Max Z starts at 2 m and clips only the display. The guest saves the complete cloud roughly every four seconds and when the survey finishes. Drag to orbit, right-drag to pan, scroll to zoom and double-click or choose Fit to reset the view. Arrow keys, +/− and Home work with the cloud focused.
+
+Choose **Occupancy** for the planner view. The occupancy grid has 10 cm cells. A red arrow shows estimated pose. Blue tracks the corrected trajectory, violet leg odometry, green accepted revisits and orange the route. The violet radius is a heuristic drift allowance, without a calibrated confidence level. It can underestimate accumulated error.
 
 In `world.npz`, `occupancy[y,x]` is −1 for unknown, 0 for free or 100 for occupied. Convert indices to metres with `origin_xy + cell_m * np.array([x,y])`. The archive includes `points_xyz` voxel centers, `path_xy`, `leg_xy`, `loops`, `drift_allowance_m`, `registered_xyz` and `features_xyz`. Loop rebuilding can reduce trajectory sample density. The latest preview and diagnostics are replaced throughout a run.
 

@@ -42,6 +42,27 @@ class ClearMapTests(unittest.TestCase):
         display.update(1., True)
         return display
 
+    def test_saved_cloud_orbit_height_and_clear(self):
+        import numpy as np
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        np.savez(self.folder/"world.npz", points_xyz=[[1.,2.,0.],[2.,1.,1.2]])
+        display = self.panel()
+        self.assertIs(display.display.currentWidget(), display.cloud)
+        self.assertEqual(len(display.cloud.points), 2)
+        initial = display.cloud.azimuth
+        QTest.keyClick(display.cloud, Qt.Key_Left)
+        self.assertNotEqual(display.cloud.azimuth, initial)
+        display.fit.click()
+        self.assertEqual(display.cloud.azimuth, initial)
+        display.height.setValue(.8)
+        self.assertEqual(display.cloud.limit, .8)
+        display.view.setCurrentText("Occupancy")
+        display.update(2.,True)
+        self.assertIs(display.display.currentWidget(), display.preview)
+        display.clear.click()
+        self.assertEqual(len(display.cloud.points), 0)
+
     def test_clear_offline_and_reopen(self):
         display = self.panel()
         self.assertIsNotNone(display.source)
