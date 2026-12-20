@@ -25,7 +25,27 @@ python /lab/examples/check.py
 
 Try the simulation examples in /lab/examples after checking the sensors. Use DDS domain 0 on loopback. The guest has no external network and keeps its home under sim-runs/robot/home. Save your work and choose **Go2 → Stop host** to end guest sessions. Closing Lab leaves the host running. Use `./robot/build` to rebuild the image. Use `./go2-lab --guest` to start the host before opening Lab. An already running guest connects automatically.
 
-The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Dock 1 uses simulated external tracking to land directly on the trunk. Contact can fail. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on odometry drift, service coverage and timing.
+The official Unitree model and SDK2 message types support joint control, state feedback and a subset of Sport services. Lab supplies its own locomotion controller. Walking, jumping and the brief handstand use the twelve motors and physical contacts. Camera and LiDAR are approximate. Read the guide before adapting research code, especially the notes on odometry drift, service coverage and timing.
+
+## Dock drone 1 by camera
+
+Reset in the Laboratory with **Original** mat, **Realistic** positioning and
+all five aircraft grounded. In the **Go2** tab choose **Dock 1 (camera)** and
+**Run demo**. Select aircraft 1 and **Raw** to watch the downward image.
+
+Drone 1 uses M12 to reach a survey waypoint near the default parking area.
+OpenCV compares the delayed grayscale frames against a cropped reference
+image of the standing simulation model. The routine requires four consistent
+observations before approaching the center of the bare back. It leaves yaw
+alone. At close range the whole dog no longer fits in the image. Optical
+flow, estimated motion and infrared range guide the final descent.
+
+The demo assumes a stationary Go2 facing along the mat's positive X axis
+and a nominal 34.5 cm back height. It cannot search an arbitrary room or
+follow a walking dog. **Estimated dock** means the landing and barometer
+readings are consistent with an elevated surface. The controller cannot
+verify which surface supports the drone. Inspect the landing in the viewport.
+The simulation test checks physical contact independently.
 
 ## Map the furnished apartment
 

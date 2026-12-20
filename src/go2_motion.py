@@ -3,6 +3,8 @@
 import math
 import numpy as np
 
+from go2_dock import dock as dock
+
 PROGRAMS = {
     "Walk": [(3, 0.55, 0, 0), (1, 0, 0, 0), (3, -0.35, 0, 0)],
     "Patrol": [(2, 0.32, 0, 0), (2, 0, 0, -0.85)] * 4,
@@ -40,91 +42,6 @@ def pose(mode, t, front, targets):
         )
         return 0, -0.5 * knee, knee
     return targets
-
-
-class MotionCapture:
-    """Virtual lab tracking system. 50 Hz, one frame delay, 2 mm noise."""
-
-    def __init__(self, sim, index):
-        self.sim, self.index = sim, index
-        self.rng = np.random.default_rng(51)
-        self.previous = self.read()
-        self.velocity = np.zeros(3)
-
-    def read(self):
-        torso = self.sim.data.body("base_link")
-        back = torso.xpos + torso.xmat.reshape(3, 3) @ [-0.035, 0, 0.065]
-        axis = self.sim.data.xmat[self.index + 1].reshape(3, 3)[:, 0]
-        return np.array([back, self.sim.xyz[self.index], axis]) + self.rng.normal(
-            0, 0.002, (3, 3)
-        )
-
-    def sample(self):
-        old = self.previous
-        self.previous = self.read()
-        result = old[0], old[1], self.velocity, math.atan2(old[2, 1], old[2, 0])
-        self.velocity = 0.65 * self.velocity + 0.35 * (self.previous[1] - old[1]) / 0.02
-        return result
-
-
-def dock(sim):
-    """External motion capture guidance, normal quadrotor forces and contact."""
-    i = 0
-    if sim.flying.any() or not sim.radio.link[i]:
-        raise ValueError("Docking requires grounded aircraft and drone 1 connected")
-    sim.dog.select(sim.data, "Stand")
-    sim.phase = "Dock / takeoff"
-    sim.start_keepalive()
-    sim.net.submit(i, "takeoff")
-    sim.wait_network()
-    sim.speed[i] = 0.85
-    tracker = MotionCapture(sim, i)
-    approach = True
-    for _ in range(900):
-        back, position, velocity, heading = tracker.sample()
-        error = back - position
-        radius = np.linalg.norm(error[:2])
-        if radius < 0.035 and np.linalg.norm(velocity[:2]) < 0.12:
-            approach = False
-        elif radius > 0.085:
-            approach = True
-        aligned = not approach
-        sim.phase = "Dock / descending" if aligned else "Dock / approaching"
-        error[2] = -0.095 if aligned else max(0.88, back[2] + 0.4) - position[2]
-        # Convert world-frame feedback into the aircraft's current odometry frame.
-        angle = sim.air.yaw[i] - heading
-        c, s = math.cos(angle), math.sin(angle)
-        rot = np.array([[c, -s], [s, c]])
-        error[:2] = rot @ error[:2]
-        local = velocity.copy()
-        local[:2] = rot @ velocity[:2]
-        correction = sim.air.velocity[i] - local
-        correction[:2] /= sim.hw.position_gain[i] if sim.hw else 1.65
-        correction[2] /= 1.65
-        sim.target[i] = sim.air.position[i] + error + correction
-        sim.sleep(0.02)
-        if not sim.flying[i]:
-            break
-        if aligned and position[2] < back[2] + 0.055:
-            sim.landing = True
-            try:
-                sim.net.submit(i, "land")
-                for _ in range(75):
-                    sim.sleep(0.02)
-                    if not sim.flying[i]:
-                        break
-            finally:
-                sim.landing = False
-            break
-    sim.sleep(0.5)
-    if sim.flying[i] or not any(
-        sim.dog.back.intersection(c.geom)
-        and i + 1 in sim.model.geom_bodyid[c.geom]
-        and c.efc_address >= 0
-        for c in sim.data.contact
-    ):
-        raise ValueError("Dock missed")
-    sim.notice = sim.phase = "Drone 1 docked"
 
 
 # Handstand policy optimized on the free-base Go2 with torque-limited PD.

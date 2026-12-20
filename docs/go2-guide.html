@@ -89,9 +89,9 @@ python experiment.py lo</pre>
 <tr><td>Navigation</td><td>Downward imagery, pad matches, flow, drift, inertial and range estimates.</td><td>Vendor estimator internals. Perfect positioning explicitly bypasses estimation error.</td></tr>
 <tr><td>Impact</td><td>Scripts and T can retry takeoff with a jam or missing arm. Only working rotors produce thrust. Sustained tilt or rotation can disarm the drone. P repositions it. R repairs it.</td><td>Plastic deformation and measured strength. The 18 N guard and 48 N arm limits are estimates.</td></tr></table>
 <h2>Land on the bare back</h2>
-<p>Reset, allow the dog to settle, then choose Go2 → Dock 1 (mocap) → Run demo with all aircraft grounded. Drone 1 approaches from above. An external tracking model samples the dog and drone at 50 Hz, adds noise and a frame of latency, and estimates velocity from successive positions.</p>
-<p>The controller rotates the approach error into the aircraft’s odometry frame and sends position targets. It requests landing near the back and checks for solver contact after motor shutdown. No platform, latch or weld holds the aircraft. Motion can dislodge it.</p>
-<p><b>Transfer boundary.</b> This task needs external tracking and simulator-specific setpoint access. It does not demonstrate autonomous docking using only the stock downward camera. Aircraft contact uses convex hulls of the moving visual meshes. The dog uses its original primitives for ground contact.</p>
+<p>Reset in the Laboratory with all aircraft grounded. Use the Original mat and Realistic positioning. In Go2 choose Dock 1 (camera) → Run demo. Select aircraft 1 and Raw to inspect the downward feed.</p>
+<p>M12 guides the drone to the parking area. OpenCV matches the standing model in four grayscale frames. The drone aims for the center of the bare back without changing yaw. As the full body leaves the frame, optical flow and infrared range guide descent.</p>
+<p><b>Limits.</b> This simulation assumes the default standing orientation and a 34.5 cm back height. Estimated dock uses the landing state and barometer. It cannot identify the supporting surface. Inspect the result in the viewport. No latch holds the drone in place.</p>
 </section>
 <section><h1>Interpret the sensor views</h1>
 <h2>Forward camera</h2>

@@ -169,6 +169,7 @@ class Tracker:
         self.ref = ref
         self.inv = np.linalg.inv(intrinsics(hfov))
         self.prev = None
+        self.flow_surface = FLOOR
         self.frame = None
         self.pixels = np.empty((0, 2))
         self.matches = 0
@@ -340,6 +341,12 @@ class Tracker:
             )
 
         flow = None
+        # Optical flow can be dominated by a raised landing surface.
+        # Keep the M12 transform on the floor even when the flow plane changes.
+        flow_plane = transform
+        if self.flow_surface != FLOOR:
+            flow_plane = transform.copy()
+            flow_plane[:2] += (self.flow_surface - FLOOR) * rays[:2]
         if self.prev is not None:
             old, features, plane = self.prev
             # At 30 cm, a single frame of motion can exceed the LK search window.
@@ -347,7 +354,7 @@ class Tracker:
             seed = None
             if velocity is not None and height > 0.19:
                 expected = project(features, plane) - velocity[:2] * dt
-                seed = np.float32(project(expected, np.linalg.inv(transform))).reshape(
+                seed = np.float32(project(expected, np.linalg.inv(flow_plane))).reshape(
                     -1, 1, 2
                 )
             tracked, ok, error = cv.calcOpticalFlowPyrLK(
@@ -363,7 +370,7 @@ class Tracker:
             if mask.sum() >= 5:
                 self.tracks = list(zip(features[mask, 0], tracked[mask, 0]))
                 delta = project(features[mask], plane) - project(
-                    tracked[mask], transform
+                    tracked[mask], flow_plane
                 )
                 flow = np.median(delta, axis=0) / dt
                 if np.linalg.norm(flow) > 2 or (
@@ -372,7 +379,7 @@ class Tracker:
                     flow = None
         features = cv.goodFeaturesToTrack(image, 42, 0.06, 9)
         self.prev = (
-            (image, features, transform)
+            (image, features, flow_plane)
             if features is not None and height > 0.19
             else None
         )

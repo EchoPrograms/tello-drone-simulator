@@ -338,6 +338,8 @@ class Hardware:
             tr, fix, flow, ms = (self.jobs[i] or self.analyze(i)).result()
             self.ms[i] += ms
             self.pending[i] = self.jobs[i] = None
+            # A docking handoff can change the flow surface during frame processing.
+            tr.flow_surface = s.trackers[i].flow_surface
             s.trackers[i] = tr
             if not s.pad_enabled[i] or stamp < s.pad_since[i]:
                 fix = None

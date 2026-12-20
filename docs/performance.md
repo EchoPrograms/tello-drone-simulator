@@ -171,7 +171,7 @@ From the Linux fork run the following on an otherwise idle system.
 ./tools/go2-python tools/go2_bench.py --profile
 ```
 
-The reference machine used an AMD Ryzen AI 7 350. The walking test uses seed 42, five grounded aircraft, perfect aircraft position, clean communications, a 0.6 s settle and 15 consecutive 100 ms samples. Rendering uses 30 fresh draws. Docking uses realistic aircraft positioning and simulated external tracking. Each docking time is one run after a 0.5 s settle. The isolated contact and checksum measurements use a fixed state 0.75 s into walking, with medians over seven batches. The script's contact timing uses the later state after the walking samples, so the contact count may differ.
+The reference machine used an AMD Ryzen AI 7 350. The walking test uses seed 42, five grounded aircraft, perfect aircraft position, clean communications, a 0.6 s settle and 15 consecutive 100 ms samples. Rendering uses 30 fresh draws. These historical docking measurements used simulated external tracking. Current camera docking runs a different workload. Each docking time is one run after a 0.5 s settle. The isolated contact and checksum measurements use a fixed state 0.75 s into walking, with medians over seven batches. The script's contact timing uses the later state after the walking samples, so the contact count may differ.
 
 ## What stayed fixed
 

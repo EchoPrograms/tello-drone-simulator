@@ -44,7 +44,7 @@ for os in "${targets[@]}"; do
   mkdir -p "$dest"/{src,assets,docs/media}
   cp docs/media/* "$dest/docs/media/"
   cp src/*.py "$dest/src/"
-  cp assets/tello-pad.png "$dest/assets/"
+  cp assets/tello-pad.png assets/parked-go2.png "$dest/assets/"
   cp README.md BUILD.md requirements.txt "$dest/"
   if [[ $os == linux ]]; then
     cp tools/tello-sim build/linux/

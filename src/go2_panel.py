@@ -118,7 +118,7 @@ class Panel:
         self.mode = combo(["Scripts / SDK2", "Keyboard", "Gamepad"])
         self.mode.setAccessibleName("Go2 input")
         self.mode.currentIndexChanged.connect(self.changed)
-        self.program = combo([*PROGRAMS, "Sit", "Crouch", "Dock 1 (mocap)"])
+        self.program = combo([*PROGRAMS, "Sit", "Crouch", "Dock 1 (camera)"])
         self.program.setAccessibleName("Go2 demonstration")
         self.run = button("Run demo", self.demo)
         self.status = W.QLabel()
@@ -359,7 +359,8 @@ class Panel:
             self.mapping.stop()
         mode = self.program.currentText()
         self.mode.setCurrentIndex(0)
-        if mode == "Dock 1 (mocap)":
+        if mode == "Dock 1 (camera)":
+            self.engine.post("go2", "Stand")
             self.engine.post("launch", "go2-dock", None)
         else:
             self.engine.post("go2", mode)
@@ -463,7 +464,7 @@ class Panel:
         self.run.setEnabled(
             live and not locked
             and (
-                self.program.currentText() != "Dock 1 (mocap)"
+                self.program.currentText() != "Dock 1 (camera)"
                 or (not self.engine.active and not f.flying.any())
             )
         )

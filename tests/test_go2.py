@@ -162,6 +162,16 @@ class Go2DemoTest(unittest.TestCase):
                 body,
             )
 
+    def test_camera_dock_rejects_blank_and_perfect_mode(self):
+        from go2_dock import dock, inspect_bay
+
+        s, _ = setup()
+        blank = np.zeros((240, 320), np.uint8)
+        self.assertIsNone(inspect_bay(blank, np.eye(3), 1.42, s.camera.K))
+        with self.assertRaisesRegex(ValueError, "Realistic"):
+            dock(s)
+        self.assertFalse(s.flying.any())
+
     def test_dock_on_bare_back(self):
         from go2_motion import dock
 
@@ -169,6 +179,8 @@ class Go2DemoTest(unittest.TestCase):
         s.configure_position("realistic", s.hfov)
         s.sleep(0.5)
         dock(s)
+        self.assertTrue(any(row[3] == "Dock bay confirmed" for row in s.net.history))
+        self.assertIn("estimated dock", s.notice)
         s.sleep(1)
         self.assertFalse(s.flying.any())
         self.assertFalse(s.damage.damaged.any())
