@@ -18,6 +18,48 @@ COLORS = {
 }
 CYAN = (71, 230, 228)
 WHITE = (238, 246, 252)
+APARTMENT_VIEWS = {
+    "Solid walls": {"Ceiling": 0., "Light": 0.},
+    "Enclosed": {},
+    "Cutaway": {"Wall": .26, "Ceiling": .015, "Light": .14},
+}
+
+
+class FollowCamera:
+    """Smooth horizontal heading without inheriting pitch, roll or motor vibration."""
+
+    def __init__(self):
+        self.pan = np.zeros(3)
+        self.offset = 0.
+        self.heading = None
+        self.last = None
+
+    def orbit(self, cam, degrees):
+        cam.azimuth += degrees
+        # Take over from the entry transition at the currently displayed angle.
+        if self.heading is not None:
+            self.offset = cam.azimuth - self.heading
+
+    def update(self, cam, pose, now):
+        dt = 1/60 if self.last is None else min(.1, max(0., now - self.last))
+        self.last = now
+        w, x, y, z = pose[3:7]
+        # Horizontal projection of body +X. Heading is undefined near vertical.
+        fx, fy = 1 - 2*(y*y + z*z), 2*(w*z + x*y)
+        if fx*fx + fy*fy > .04:
+            self.heading = np.degrees(np.arctan2(fy, fx))
+        if self.heading is not None:
+            error = (self.heading + self.offset - cam.azimuth + 180) % 360 - 180
+            turn = error * -np.expm1(-dt / .15)
+            cam.azimuth += turn
+            # A panned subject stays on the same side of the frame in a turn.
+            angle = np.deg2rad(turn)
+            c, s = np.cos(angle), np.sin(angle)
+            a, b = self.pan[:2]
+            self.pan[:2] = c*a - s*b, s*a + c*b
+        cam.lookat[:] += -np.expm1(-dt / .065) * (pose[:3] + self.pan - cam.lookat)
+
+
 OVERLAYS = [
     "Identity",
     "Estimate",
@@ -227,14 +269,14 @@ class Render:
         self.cam.distance = 5.4
         self.cam.azimuth = 122
         self.cam.elevation = -39
-        self.cutaway = {}
+        self.apartment_view = "Solid walls"
+        self.shell = {}
         if c.get("room") == "Furnished apartment":
-            alpha = {"Wall": .26, "Ceiling": .015, "Light": .14}
             for i in range(model.ngeom):
                 name = model.geom(i).name
                 kind = name.rsplit("_", 1)[-1]
-                if name.startswith("room_") and kind in alpha:
-                    self.cutaway[i] = alpha[kind]
+                if name.startswith("room_") and kind in ("Wall", "Ceiling", "Light"):
+                    self.shell[i] = kind
         self.ready = [deque(maxlen=80) for _ in range(5)]
         self.prev = [None] * 5
         self.front = [None] * 5
@@ -346,6 +388,7 @@ class Render:
             camera.elevation,
             camera.type,
             camera.orthographic,
+            self.apartment_view,
             self.light_background,
             frozenset(flags),
             index,
@@ -373,10 +416,12 @@ class Render:
         r.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = self.c["quality"] == "Fine"
         # Cut away the shell only in the observer scene. Optical sensors
         # still see opaque partitions and LiDAR always hits the solid walls.
-        if self.cutaway:
+        alpha = APARTMENT_VIEWS[self.apartment_view]
+        if self.shell and alpha:
             for geom in r.scene.geoms[:r.scene.ngeom]:
-                if geom.objid in self.cutaway and geom.objtype == mj.mjtObj.mjOBJ_GEOM:
-                    geom.rgba[3] = self.cutaway[geom.objid]
+                kind = self.shell.get(geom.objid)
+                if kind in alpha and geom.objtype == mj.mjtObj.mjOBJ_GEOM:
+                    geom.rgba[3] = alpha[kind]
                     geom.transparent = 1
         camera = mj.mjv_averageCamera(*r.scene.camera)
         if self.light_background:

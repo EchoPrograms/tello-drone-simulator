@@ -155,7 +155,10 @@ class Lab(W.QMainWindow):
         self.camera_views = {}
         self.f = None
         self.project = None
-        self.focus = None
+        self.tracking = view.FollowCamera()
+        self.map_pan = np.zeros(2)
+        self.map_zoom = 1.
+        self.panning = False
         self.top = False
         self.drag = None
         self.keys = set()
@@ -244,6 +247,7 @@ class Lab(W.QMainWindow):
             self.mode3.addItem("Follow Go2")
         self.mode3.currentTextChanged.connect(self.view_changed)
         self.viewport.setFocusPolicy(Q.Qt.ClickFocus)
+        self.viewport.setToolTip("Left-drag to orbit · Right or middle drag to pan · Scroll to zoom")
         self.viewport.mousePressEvent = self.press
         self.viewport.mouseMoveEvent = self.move
         self.viewport.mouseDoubleClickEvent = self.follow
@@ -705,6 +709,18 @@ class Lab(W.QMainWindow):
                     act.setAutoRepeat(False)
                 self.actions[text] = act
             if name == "View":
+                apartment = menu.addMenu("Apartment")
+                shell = G.QActionGroup(apartment)
+                if self.prefs.get("apartment_view") not in view.APARTMENT_VIEWS:
+                    self.prefs["apartment_view"] = "Solid walls"
+                for label in view.APARTMENT_VIEWS:
+                    action = apartment.addAction(label)
+                    shell.addAction(action)
+                    action.setCheckable(True)
+                    action.setChecked(label == self.prefs["apartment_view"])
+                    action.triggered.connect(
+                        lambda _, value=label: self.prefs.update(apartment_view=value)
+                    )
                 pacing = menu.addMenu("Viewport pacing")
                 group = G.QActionGroup(pacing)
                 for mode in ("Automatic", "Power saver", "Fixed"):
@@ -940,9 +956,26 @@ class Lab(W.QMainWindow):
             self.in_placement = name == "Placement"
             self.clear_controls()
             self.engine.post("placement", self.in_placement)
-        self.focus = self.engine.index if name == "Follow" else None
+        self.drag = None
+        self.tracking = view.FollowCamera()
+        # Frame the subject once. Tracking leaves zoom and elevation under manual control.
+        if self.renderer and name == "Follow":
+            self.renderer.cam.distance = 1.25
+        elif self.renderer and name == "Follow Go2":
+            self.renderer.cam.distance = 1.65
+        if self.in_placement:
+            hint = "Left-drag to place · Right-drag to rotate"
+        elif self.top:
+            hint = "Drag to pan · Scroll to zoom · Home to reset"
+        elif name in ("First person", "Compare"):
+            hint = ""
+        else:
+            hint = "Left-drag to orbit · Right or middle drag to pan · Scroll to zoom"
+        self.viewport.setToolTip(hint)
 
     def home(self):
+        self.map_pan.fill(0)
+        self.map_zoom = 1.
         self.mode3.setCurrentIndex(0)
         if self.renderer:
             cam = self.renderer.cam
@@ -974,9 +1007,20 @@ class Lab(W.QMainWindow):
             cam.distance, cam.azimuth, cam.elevation, cam.lookat[:] = self.prefs["view"]
 
     def press(self, e):
-        if self.project is None or not hasattr(self.viewport, "shape"):
+        self.drag = None
+        if (self.project is None or not hasattr(self.viewport, "shape")
+                or self.mode3.currentText() in ("First person", "Compare")):
             return
         p = self.viewport.xy(e)
+        self.panning = not self.in_placement and (
+            e.button() in (Q.Qt.RightButton, Q.Qt.MiddleButton)
+            or bool(e.modifiers() & Q.Qt.ShiftModifier)
+        )
+        if self.panning:
+            self.drag = p
+            return
+        if e.button() != Q.Qt.LeftButton and not (self.in_placement and e.button() == Q.Qt.RightButton):
+            return
         dist, i = min(
             (
                 (np.linalg.norm(p - self.project(x)), j)
@@ -990,11 +1034,13 @@ class Lab(W.QMainWindow):
         self.drag = p
 
     def follow(self, e):
+        if e.button() != Q.Qt.LeftButton or self.in_placement:
+            return
         self.press(e)
         self.mode3.setCurrentText("Follow")
 
     def move(self, e):
-        if self.drag is None:
+        if self.drag is None or not e.buttons():
             return
         p = self.viewport.xy(e)
         delta = p - self.drag
@@ -1010,16 +1056,36 @@ class Lab(W.QMainWindow):
             elif self.c["snap"]:
                 xy = np.round(xy / self.c["snap"]) * self.c["snap"]
             self.engine.post("place", i, xy, yaw)
+        elif self.top and not self.in_placement:
+            self.map_pan += delta
+        elif self.panning:
+            cam = self.renderer.cam
+            # Convert image pixels to world metres at the orbit center.
+            az, el = np.deg2rad([cam.azimuth, cam.elevation])
+            right = np.array([np.sin(az), -np.cos(az), 0.])
+            up = np.array([-np.cos(az)*np.sin(el), -np.sin(az)*np.sin(el), np.cos(el)])
+            fov = np.deg2rad(self.renderer.model.vis.global_.fovy)
+            scale = 2 * cam.distance * np.tan(fov / 2) / self.viewport.shape[1]
+            shift = (delta[1]*up - delta[0]*right) * scale
+            cam.lookat[:] += shift
+            self.tracking.pan += shift
         elif not self.top:
             cam = self.renderer.cam
-            cam.azimuth -= delta[0] * 0.35
+            self.tracking.orbit(cam, -delta[0] * 0.35)
             cam.elevation = np.clip(cam.elevation - delta[1] * 0.35, -89, 20)
 
     def zoom(self, e):
-        if self.renderer:
-            self.renderer.cam.distance = np.clip(
-                self.renderer.cam.distance * 0.9 ** (e.angleDelta().y() / 120), 0.26, 25
-            )
+        if not self.renderer or self.in_placement or self.mode3.currentText() in ("First person", "Compare"):
+            return
+        steps = e.angleDelta().y() / 120 or e.pixelDelta().y() / 100
+        factor = 0.9 ** steps
+        if self.top:
+            zoom = np.clip(self.map_zoom / factor, .2, 12.)
+            self.map_pan *= zoom / self.map_zoom
+            self.map_zoom = zoom
+        else:
+            cam = self.renderer.cam
+            cam.distance = np.clip(cam.distance * factor, 0.26, 25)
 
     def select_aircraft(self, index):
         self.keys.clear()
@@ -1120,7 +1186,7 @@ class Lab(W.QMainWindow):
             self.engine.index, tuple(np.clip(axes * self.c["controller_gain"], -1, 1))
         )
 
-    def map(self, f, flags):
+    def map(self, f, flags, *, interactive=False):
         light = self.prefs["light_background"]
         bg = (216, 220, 223) if light else (11, 21, 32)
         img = np.empty((540, 960, 3), np.uint8)
@@ -1132,13 +1198,18 @@ class Lab(W.QMainWindow):
             width, depth, _ = self.renderer.c["dimensions"]
             scale = min(900 / width, 470 / depth)
 
+        cx, cy = 480, 270
+        if interactive and not self.in_placement:
+            scale *= self.map_zoom
+            cx, cy = cx + self.map_pan[0], cy + self.map_pan[1]
+
         def project(p):
             return tuple(
-                np.clip([480 + scale * p[0], 270 - scale * p[1]], -3000, 3000).astype(int)
+                np.clip([cx + scale * p[0], cy - scale * p[1]], -3000, 3000).astype(int)
             )
 
         def batch(points):
-            xy = points[..., :2] * [scale, -scale] + [480, 270]
+            xy = points[..., :2] * [scale, -scale] + [cx, cy]
             return np.clip(xy, -3000, 3000).astype(np.int32), np.ones(xy.shape[:-1], bool)
 
         project.batch = batch
@@ -1239,7 +1310,7 @@ class Lab(W.QMainWindow):
         self.views_worker.drain()
         self.displayed = f
         if self.top:
-            img, self.project = self.map(f, flags)
+            img, self.project = self.map(f, flags, interactive=True)
         elif self.mode3.currentText() == "First person":
             img = self.camera_frame(f, i, "Front")
             self.project = None
@@ -1354,6 +1425,7 @@ class Lab(W.QMainWindow):
         i = e.index
         r = self.renderer
         r.light_background = self.prefs["light_background"]
+        r.apartment_view = self.prefs["apartment_view"]
         if not self.review and f.t - self.history_time >= 0.095:
             # A trail needs poses and telemetry, never an old 90 MB model.
             sample = copy.copy(f)
@@ -1369,12 +1441,12 @@ class Lab(W.QMainWindow):
             self.wall = now
             self.simtime = f.t
         flags = {k for k, v in self.flags.items() if v.isChecked()}
-        if self.mode3.currentText() == "Follow Go2" and f.gait:
-            r.cam.lookat[:] += .22*(f.q[35:38] - r.cam.lookat)
-            r.cam.distance += .16*(1.65 - r.cam.distance)
-        if self.focus is not None:
-            r.cam.lookat[:] += 0.22 * (f.pos[i] - r.cam.lookat)
-            r.cam.distance += 0.16 * (1.25 - r.cam.distance)
+        mode = self.mode3.currentText()
+        target = f.q[7*i:7*i+7] if mode == "Follow" else None
+        if mode == "Follow Go2" and f.gait:
+            target = f.q[35:42]
+        if target is not None:
+            self.tracking.update(r.cam, target, now)
         r.load(f)
         if self.robot:
             self.robot.draw(r,f,now)

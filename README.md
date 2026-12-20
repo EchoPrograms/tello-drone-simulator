@@ -160,7 +160,10 @@ To reproduce the demos, choose **Arrow**, **Centralized** and one cycle. Use **S
    count repeats the cruise. Only centralized Echelon accepts fleets of 2–4
    in the companion planner. Five bodies remain in the physical world.
 2. Click an aircraft or Fleet row to inspect it. Double-click in the viewport
-   to follow. Drag to orbit, scroll to zoom, or use the view selector to switch
+   to follow. Left-drag to orbit, right- or middle-drag to pan, and scroll to zoom.
+   Shift+left-drag also pans. Follow turns smoothly with the subject. Left-drag
+   to set a relative viewing angle. The camera keeps that angle, pan and zoom. In Top down, drag to pan and scroll to zoom. Home restores the
+   default view. Use the view selector to switch
    to a top-down map or the selected drone's front camera. Home restores the
    camera. Reset returns the aircraft to their launch state.
 3. Open Overlays to choose actual and estimated trails, the dashed commanded
@@ -284,6 +287,10 @@ guarantee of accuracy. Perfect uses physical navigation state. Custom uses
 the editable parameters. Measured uses selected log fits. The simulator
 uses contact and charge for landing and battery checks. The physics model
 and inspector track damage separately from the flight controller.
+
+Use **View → Apartment** to choose **Solid walls** (open roof), **Enclosed**
+(with ceiling), or **Cutaway** (transparent walls). The setting is saved and
+only affects the 3D observer. Cameras, LiDAR and collisions use the full room.
 
 Room editor supports built-in layouts and custom metric dimensions. Select
 an object type and click to add, drag to move or right-click to delete.

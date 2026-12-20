@@ -175,6 +175,7 @@ class Playback:
                         renderer = Render(f.model, self.config, f.asset_set)
                         renderer.cam = original.cam
                         renderer.light_background = original.light_background
+                        renderer.apartment_view = original.apartment_view
                 renderer.load(f)
                 img, project = renderer.view(f)
                 out.write(overlay(img, f, project, history[-80:], flags, 0)[:, :, ::-1])
