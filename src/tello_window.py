@@ -140,7 +140,9 @@ class Window:
         model.geom("pad_surface").matid[0] = model.material(self.sim.mat).id
         camera=self.sim.camera
         assets = self.sim.asset_set
-        texture=camera.room.apply_view(assets,self.sim.mat,camera.maps[self.sim.mat],self.sim.print_png)
+        # Grid and Slate have their own materials. Preserve the lit print for
+        # both observer and sensor contexts when changing mats mid-flight.
+        texture=camera.room.apply_view(assets,"Original",camera.maps["Original"],self.sim.print_png)
         mj.mjr_uploadTexture(assets,self.context,texture)
 
     def zoom(self, window, horizontal, vertical):

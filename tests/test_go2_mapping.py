@@ -48,12 +48,15 @@ class MappingTests(unittest.TestCase):
         pos = np.array([0., 0., .285])
         w = World(pos)
         cloud = np.tile([1.677, 0, 0], (24, 1))
+        cloud[:, 2] = np.linspace(-.012, .012, len(cloud))
         w.update(pos, [0, 0, np.pi / 2], cloud)
         with TemporaryDirectory() as tmp:
             w.save(tmp, [])
             self.assertTrue((Path(tmp) / "map.png").is_file())
             with np.load(Path(tmp) / "world.npz") as model:
-                np.testing.assert_allclose(model["points_xyz"], [[0, 2, .2]], atol=1e-6)
+                expected = np.tile([0., 2., .2], (24, 1))
+                expected[:, 2] += cloud[:, 2]
+                np.testing.assert_allclose(model["points_xyz"], expected, atol=1e-6)
                 self.assertEqual(model["occupancy"][140, 120], 100)
                 self.assertEqual(model["occupancy"][130, 120], 0)
                 self.assertEqual(model["occupancy"][120, 140], -1)

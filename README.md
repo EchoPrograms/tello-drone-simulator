@@ -37,6 +37,9 @@ Mapping opens in **3D point cloud**. Drag to orbit, right-drag to pan and
 scroll to zoom. **Max Z** hides high returns so you can see inside rooms.
 Choose **Fit** to reset the camera or **Occupancy** for the route and pose
 overlays. The cloud uses the guest’s estimated scan registration.
+The interactive view samples up to 250,000 measured points. The archive
+keeps all accepted returns at their original precision after registration.
+Start a new survey or replay recorded scans to replace an old grid-aligned cloud.
 
 ![Go2 exploring the furnished apartment with the measured occupancy grid below the scene](docs/go2-mapping.png)
 
@@ -47,7 +50,7 @@ python /lab/examples/map_rooms.py --output ~/manual-map
 python /lab/examples/explore.py --seconds 150 --output ~/world-map
 ```
 
-The UI reads `~/world-map/map.png` from guest storage, also available at `sim-runs/robot/home/world-map/` on the workstation. Copy results before starting another run in the same directory. The compressed `world.npz` stores the observed 3D voxel centers in metres (`points_xyz`), robot track (`path_xy`), scan count (`scans`) and 10 cm grid (`occupancy[y,x]`, −1 unknown, 0 free, 100 occupied). Grid indices convert to metres with `origin_xy + cell_m * [x,y]` using a NumPy array for the indices.
+The UI reads `~/world-map/map.png` from guest storage, also available at `sim-runs/robot/home/world-map/` on the workstation. Copy results before starting another run in the same directory. The archive `world.npz` stores the individual registered 3D returns in metres (`points_xyz`), robot track (`path_xy`), scan count (`scans`) and 10 cm grid (`occupancy[y,x]`, −1 unknown, 0 free, 100 occupied). Grid indices convert to metres with `origin_xy + cell_m * [x,y]` using a NumPy array for the indices.
 
 The guest receives SDK2 clouds and Sport estimates. Its position comes from the IMU, joint encoders and foot loads. The mapper corrects drift with KISS-ICP and a GTSAM pose graph. The guest has no floor plan, reference pose or predefined route. **Pose comparison** aligns the tracks in Lab for evaluation. **Record scans** saves inputs for offline replay. **Go2 → Stop motion** requests Stand and blocks further drive commands until released.
 
@@ -630,10 +633,17 @@ when at least seven dots are visible. It checks their geometric agreement
 with the map independently of the previous XY estimate. If the fit fails,
 optical flow can still estimate movement without correcting absolute drift.
 
-Each aircraft has its own tracker. OpenCV renders a pinhole view of the same
-SVG artwork through the MuJoCo camera transform with approximate occlusion,
-blur and pixel noise. This fast planar renderer omits detailed shadows and
-reflections. The tracker receives grayscale pixels, measured altitude and
+Each aircraft has its own tracker. MuJoCo renders the full scene from its
+downward camera, including opaque walls, the Go2, other drones and debris.
+The renderer converts RGB to grayscale before exposure and sensor effects.
+The raw preview and OpenCV share the same frame. Shutter blur approximates
+camera motion at floor depth. Independently moving objects are rendered at
+one instant per frame. Headless runs also require an OpenGL context for
+active cameras. Linux uses EGL by default for the sensor worker.
+
+![Grayscale downward camera looking at the Go2 from 1.25 m](docs/down-camera-go2.png)
+
+The tracker receives grayscale pixels, measured altitude and
 estimated attitude. It projects dot centroids onto the ground, votes for
 translations against the reference map, then fits correspondences with RANSAC.
 M12 indicates a map fix. Flow indicates Lucas–Kanade motion updates and IMU

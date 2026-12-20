@@ -55,9 +55,8 @@ def pad_texture():
 def scene(starts,c=None,fragments=(), *, templates=None):
     meshes, files = assets()
     tiles,base=lab_config.floor(c)
-    if c:
-        tiles+='<texture name="bare" type="2d" builtin="flat" rgb1=".18 .22 .27" width="64" height="64"/><texture name="checks" type="2d" builtin="checker" rgb1=".18 .22 .27" rgb2=".23 .27 .32" width="256" height="256"/>'
-    slab,grid=("bare","checks") if c else ("print","print")
+    tiles+='<texture name="bare" type="2d" builtin="flat" rgb1=".18 .22 .27" width="64" height="64"/><texture name="checks" type="2d" builtin="checker" rgb1=".18 .22 .27" rgb2=".23 .27 .32" width="256" height="256"/>'
+    slab,grid="bare","checks"
     files["pad.png"] = pad_texture()
     bodies = []
     motors = []
@@ -149,8 +148,6 @@ class Finished(Exception):
 class SimFlight:
     def __init__(self, plan, args):
         self.colors = COLORS
-        shades = {"BLUE":55,"RED":88,"GREEN":155,"BLACK":25,"YELLOW":210}
-        self.shades = [shades[c.removesuffix("-NEW")] for c in COLORS]
         self.config=getattr(args,"config",None)
         self.hw=None
         self.starts = getattr(args, "starts", PARK_X_CM)
@@ -242,6 +239,10 @@ class SimFlight:
             self.net.configure(self.config,args.seed)
             self.air.airflow=self.config["airflow"]
             self.camera.room.apply_view(self.model,self.mat,self.camera.maps[self.mat],self.print_png)
+
+    def down_frame(self, i):
+        from down_scene import render
+        return render(self, i)
 
     def configure_position(self,mode,hfov,optics=None):
         if getattr(self,"position_mode",None)==mode and self.hfov==hfov and (optics is None or optics==self.optics):
@@ -382,7 +383,7 @@ class SimFlight:
         if (self.ticks//5*self.optics["camera_fps"])%100 >= self.optics["camera_fps"]:
             return
         for i in np.flatnonzero(self.flying):
-            image,dt=self.camera.capture(i,self.mat,self.shades)
+            image,dt=self.camera.capture(i,self.down_frame(i))
             if dt>.25:
                 self.trackers[i].prev=None
             attitude=air.rotation[i]

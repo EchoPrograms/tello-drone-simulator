@@ -19,6 +19,8 @@ def main():
     error = np.linalg.norm(world.pos-position[:2])
     print(f"{len(slam.loops)} closures, final error {error:.3f} m, odometry drift {odom[0]:.3f} m")
     assert slam.loops and error < .08
+    assert len(world.returns) == 81
+    assert all(len(scan) > 4000 for scan in world.returns)
 
 
 if __name__ == "__main__":

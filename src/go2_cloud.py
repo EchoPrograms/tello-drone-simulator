@@ -1,4 +1,4 @@
-"""Orbit the guest's measured voxel centres and latest registered LiDAR scan."""
+"""Orbit the guest's registered LiDAR returns and latest registered LiDAR scan."""
 
 import math
 
@@ -38,7 +38,8 @@ class Cloud(W.QWidget):
                 self.points = np.empty((0,3), np.float32)
             else:
                 with np.load(path, allow_pickle=False) as world:
-                    xyz = world["points_xyz"].astype("f")
+                    key = "preview_xyz" if "preview_xyz" in world.files else "points_xyz"
+                    xyz = world[key].astype("f", copy=False)
                     if xyz.ndim != 2 or xyz.shape[1] != 3:
                         raise ValueError("Expected XYZ returns")
                     xyz = xyz[np.isfinite(xyz).all(axis=1)]

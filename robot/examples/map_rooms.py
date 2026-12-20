@@ -1,4 +1,4 @@
-"""Build a live occupancy grid and voxel map inside the simulated Go2 guest."""
+"""Build a live occupancy grid and registered point cloud inside the simulated Go2 guest."""
 
 import argparse
 from collections import deque

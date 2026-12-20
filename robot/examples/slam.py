@@ -62,6 +62,7 @@ class Slam:
         self.last_loop = -100.
         self.sigma = .015
         self.raw_track = []
+        self.scan_starts = []
 
     def new_grid(self):
         return self.k._VoxelHashMap(.23, 25., 18)
@@ -87,6 +88,7 @@ class Slam:
                 self.graph.add(g.BetweenFactorPose2(n-1, n, motion, noise(np.array(sig))))
         else:
             self.graph.add(g.PriorFactorPose2(0, pose, noise(np.full(3,.001))))
+        self.scan_starts.append(len(self.world.returns))
         self.nodes.append((stamp, T.copy(), points.copy(), prior))
         if stamp-self.last_loop < 7:
             return T
@@ -129,6 +131,7 @@ class Slam:
         self.grid = self.new_grid()
         fresh = World([0.,0.])
         for i,(_,matrix,cloud,_) in enumerate(self.nodes):
+            old = matrix.copy()
             corrected = solved.atPose2(i)
             a = angles(matrix)
             a[2] = corrected.theta()
@@ -137,6 +140,13 @@ class Slam:
             self.grid._update(self.vector(cloud),matrix)
             if i != n:
                 fresh.update(matrix[:3,3], a, cloud-MOUNT)
+                # Apply the anchor correction to every original scan in its
+                # segment. The sparse ICP features are only for registration.
+                delta = matrix @ np.linalg.inv(old)
+                for j in range(self.scan_starts[i], self.scan_starts[i+1]):
+                    pts = self.world.returns[j]
+                    self.world.returns[j] = (pts @ delta[:3,:3].T + delta[:3,3]).astype("f")
+        fresh.returns = self.world.returns
         fresh.scans = self.world.scans
         self.world = fresh
         self.sigma = .025

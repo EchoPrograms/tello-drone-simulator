@@ -50,21 +50,6 @@ _BEAMS = np.array([[0, 0, -1], [.1, 0, -1], [-.1, 0, -1],
 _BEAM_WEIGHT = np.array([1., .42, .42, .42, .42])
 
 
-_DOG_FACES = [
-    (np.array([[x + dx * width, dy * depth, z]
-               for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]), gray)
-    for x, z, width, depth, gray in ((0, .06, .22, .10, 65), (.27, .05, .07, .055, 38))
-]
-
-
-# These nested markings only exist on the synthetic grayscale dog silhouette.
-_CORNERS = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
-_MARKED_DOG = _DOG_FACES + [
-    (np.column_stack((_CORNERS * r, np.full(4, 0.062))), gray)
-    for r, gray in ((0.089, 244.), (0.061, 12.), (0.029, 244.))
-]
-
-
 class Hardware:
     def __init__(self, s, config, seed):
         self.s = s
@@ -311,68 +296,6 @@ class Hardware:
         ).astype("f")
         img *= vignette
 
-        # Sun-cast moving shadows and top faces projected onto the image plane.
-        def project(points):
-            q = (np.array(points) - s.data.cam_xpos[s.down_ids[i]]) @ cam
-            if np.any(q[:, 2] >= -0.012):
-                return None
-            return np.clip(
-                q[:, :2] * [1, -1] * s.camera.K[0, 0] / -q[:, 2:] + [160, 120],
-                -4000,
-                4000,
-            ).astype(np.int32)
-
-        for p in s.xyz:
-            pt = project([[p[0] - 0.32 * p[2], p[1] - 0.14 * p[2], 0.0]])
-            if pt is not None:
-                cv.ellipse(
-                    img,
-                    tuple(pt[0]),
-                    (max(1, int(0.08 * f)), max(1, int(0.05 * f))),
-                    0,
-                    0,
-                    360,
-                    40.0,
-                    -1,
-                )
-        for k, p, b in self.world:
-            if k in ("Light", "Window"):
-                pt = project([[p[0], p[1], 0]])
-                if pt is not None:
-                    cv.circle(img, tuple(pt[0]), max(2, int(0.14 * f)), 185.0, -1)
-                continue
-            if k in ("Wall", "Ceiling"):
-                continue
-            poly = project(
-                [p + b * [dx, dy, 1] for dx, dy in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
-            )
-            if poly is not None:
-                if k == "Mat":
-                    src = s.camera.lit["Original"]
-                    H = cv.getPerspectiveTransform(
-                        np.float32(
-                            [[0, 0], [len(src), 0], [len(src), len(src)], [0, len(src)]]
-                        ),
-                        poly.astype("f"),
-                    )
-                    cv.warpPerspective(
-                        src.astype("f"),
-                        H,
-                        (320, 240),
-                        dst=img,
-                        borderMode=cv.BORDER_TRANSPARENT,
-                    )
-                else:
-                    cv.fillConvexPoly(img, poly, 75.0)
-        if s.dog:
-            # Occlude the pad in the synthetic grayscale camera using the
-            # moving trunk and head. No dog pose goes to the estimator.
-            base = s.data.body("base_link")
-            faces = _MARKED_DOG if s.circle is not None else _DOG_FACES
-            for corners, gray in faces:
-                poly = project(corners @ base.xmat.reshape(3,3).T + base.xpos)
-                if poly is not None:
-                    cv.fillConvexPoly(img, poly, gray)
         if c["dirt"]:
             img *= 1 - c["dirt"] * np.exp(-((x - 68) ** 2 + (y + 44) ** 2) / 1300)
             cv.rectangle(
@@ -462,7 +385,7 @@ class Hardware:
         # finish before the next delay/drop draw, snapshot or physics tick.
         sensor = POOL.submit(s.camera.rng.standard_normal, (240, 320), dtype=np.float32)
         noise = POOL.submit(self.vision_rng.standard_normal, (240, 320), dtype=np.float32)
-        frame, dt = s.camera.capture(i, s.mat, s.shades, sensor)
+        frame, dt = s.camera.capture(i, s.down_frame(i), sensor)
         frame = self.image(i, frame, dt, noise)
         self.ms[i] = (time.perf_counter() - start) * 1000
         delay = self.c["delay_ms"] * 0.001 * self.vision_rng.uniform(0.8, 1.2)

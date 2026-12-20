@@ -112,6 +112,21 @@ class PerformanceChecks(TestCase):
                 )
             np.testing.assert_array_equal(actual, expected)
 
+    def test_down_camera_sees_off_mat_geometry(self):
+        sim, _ = setup()
+        # A detached test pose places camera 4 directly above the Go2.
+        original = sim.data.qpos.copy()
+        sim.data.qpos[21:24] = [-1., 1.5, 1.4]
+        sim.mat = "Slate"
+        dog = sim.down_frame(3)
+        self.assertEqual(dog.shape, (240, 320))
+        self.assertEqual(dog.dtype, np.uint8)
+        self.assertGreater(dog[75:165, 110:210].std(), 20)
+        sim.data.qpos[21:24] = [2.5, 2.5, 1.4]
+        floor = sim.down_frame(3)
+        self.assertGreater(np.abs(dog.astype(float) - floor).mean(), 5)
+        np.testing.assert_array_equal(original[35:], sim.data.qpos[35:])
+
     def test_camera_workers_match_serial_noise_and_timing(self):
         from copy import deepcopy
 
@@ -130,8 +145,9 @@ class PerformanceChecks(TestCase):
         noise = POOL.submit(
             sim.hw.vision_rng.standard_normal, (240, 320), dtype=np.float32
         )
-        image, dt = cam.capture(0, sim.mat, sim.shades, sensor)
-        reference, expected_dt = other.capture(0, sim.mat, sim.shades)
+        scene = sim.down_frame(0)
+        image, dt = cam.capture(0, scene, sensor)
+        reference, expected_dt = other.capture(0, scene)
         np.testing.assert_array_equal(image, reference)
         self.assertEqual(dt, expected_dt)
         self.assertEqual(cam.rng.bit_generator.state, other.rng.bit_generator.state)

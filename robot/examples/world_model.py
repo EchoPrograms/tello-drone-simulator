@@ -31,7 +31,7 @@ class World:
         self.corner = np.round(np.asarray(origin[:2]) / CELL) * CELL - CELL * (SIDE // 2)
         self.free = np.zeros((SIDE, SIDE), np.uint8)
         self.hits = np.zeros_like(self.free)
-        self.voxels = np.zeros((SIDE, SIDE, 40), bool)
+        self.returns = []
         self.track = []
         self.scans = 0
 
@@ -53,9 +53,6 @@ class World:
         if len(xy) < 20:
             raise ValueError("Too few in-bounds returns")
         x, y = xy.T
-        high = np.rint(xyz[:, 2] / CELL).astype(int)
-        inside = (high >= 0) & (high < self.voxels.shape[2])
-        self.voxels[y[inside], x[inside], high[inside]] = True
         # Use only ground and body-height rays for floor visibility. A ray
         # over a chair is not evidence the floor behind it is traversable.
         low = (xyz[:, 2] > -.08) & (xyz[:, 2] < .61)
@@ -87,6 +84,7 @@ class World:
         self.yaw = float(rpy[2])
         if not self.track or self.track[-1] != pos:
             self.track.append(pos)
+        self.returns.append(xyz.astype(np.float32))
         self.scans += 1
 
     def layers(self):
@@ -146,10 +144,15 @@ class World:
             grid = np.full_like(free, -1, dtype=np.int8)
             grid[free > 0] = 0
             grid[occupied > 0] = 100
-            y, x, z = np.nonzero(self.voxels)
-            points = np.column_stack((self.corner + np.column_stack((x, y))*CELL, z*CELL))
+            points = np.concatenate(self.returns) if self.returns else np.empty((0, 3), "f")
             tmp = folder / f".{os.getpid()}.npz"
-            np.savez_compressed(tmp, occupancy=grid, cell_m=CELL, origin_xy=self.corner,
+            # The UI reads a bounded sample straight from the archive. Save
+            # every measured coordinate separately for offline analysis.
+            preview = {}
+            if len(points) > 250_000:
+                indices = np.random.default_rng(42).choice(len(points), 250_000, replace=False)
+                preview["preview_xyz"] = points[indices]
+            np.savez(tmp, **preview, occupancy=grid, cell_m=CELL, origin_xy=self.corner,
                                 points_xyz=points, path_xy=self.corner + np.array(self.track)*CELL,
                                 scans=self.scans, leg_xy=np.asarray(getattr(self, "odom", [])),
                                 loops=np.asarray(getattr(self, "closures", [])),
