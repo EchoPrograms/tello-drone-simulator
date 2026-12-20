@@ -107,23 +107,6 @@ class Sensor:
                     g.texrepeat[:] = material.texrepeat
                     g.rgba[:] = material.rgba
                     break
-        if sim.circle is not None:
-            # A physical-size visual tag in the 3D scene, subject to occlusion.
-            base = self.data.body("base_link")
-            for j, (r, tone) in enumerate(
-                ((0.107, 0.005), (0.087, 1.0), (0.058, 0.005), (0.028, 1.0))
-            ):
-                geom = scene.geoms[scene.ngeom]
-                mj.mjv_initGeom(
-                    geom,
-                    mj.mjtGeom.mjGEOM_BOX,
-                    np.array([r, r, 0.0005]),
-                    base.xpos + base.xmat.reshape(3, 3)[:, 2] * (0.078 + j * 0.0015),
-                    base.xmat,
-                    np.array([tone, tone, tone, 1.0], np.float32),
-                )
-                geom.specular = 0
-                scene.ngeom += 1
         mj.mjr_render(self.viewport, scene, self.context)
         mj.mjr_readPixels(self.rgb, None, self.viewport, self.context)
         return cv.flip(cv.cvtColor(self.rgb, cv.COLOR_RGB2GRAY), 0)

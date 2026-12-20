@@ -431,23 +431,15 @@ The Go2 dashboard and its ROS graph are independent of this lab.
 
 ## Circle flyby in Go2 Lab
 
-Start with the Go2 standing near the **Original** mat in its default scene.
-Select **Circle flyby** below **Crash test** in Routines and press **Return**.
-Open **Vision (V)** to see the nested square on the Go2 in the raw downward
-camera feeds. The marker exists only in these synthetic images during the routine.
-
-All five aircraft need a shared mat frame. They share marker sightings over
-the simulated radio and use their estimated camera poses and an assumed
-standing back height of 36 cm. The routine receives no Go2 world pose. It
-requires the marker to be visible from the starting area and does not
-recognize an unmarked robot. Moving the dog away or changing its stance
-can cause tracking errors.
+Select the **Original** mat, choose **Circle flyby** below **Crash test**
+and press **Return**. All five drones localize on the mat and circle a
+fixed waypoint at X −1.0 m, Y +1.25 m in the mat frame. Moving the Go2
+does not change the route. The downward cameras show the bare robot.
 
 The fleet circles once, then flies another lap with one swoop per aircraft
 around the perimeter. The drones return toward their starting positions and
-land. Use **Land (L)** to stop early. The Lab also requests landing if the
-initial search times out or the orbit loses visual lock. This routine runs
-entirely inside the simulator.
+land. Use **Land (L)** to stop early. This routine runs entirely inside
+the simulator.
 
 ## Continuous crash test
 

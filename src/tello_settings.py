@@ -309,7 +309,7 @@ def edit(names, control, navigation=None):
                 "main.py": "Example   --formation column --preflight --staggered-takeoff\nOptional   --control centralized --scatter-first    |    Echelon supports --fleet-size 2",
                 "hover_test.py": "Example   --ip 192.168.0.102   (simulated aircraft 2)",
                 "movement_test.py": "This script takes no arguments.",
-                CIRCLE: "Go2 Lab only. Visual lock, orbit and five simulated swoops.",
+                CIRCLE: "Go2 Lab only. Fixed mat orbit and five simulated swoops.",
                 DEMO: "Five simulated drones fly at full speed toward random mat points until stopped.",
                 FILES[-1]: "Built-in simulator diagnostic. No arguments.",
             }.get(file, "Standalone Python file in the offline flight environment.")

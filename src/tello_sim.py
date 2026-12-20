@@ -373,7 +373,7 @@ class SimFlight:
             if not perfect:
                 if self.hw:self.hw.filters.height()
                 else:air.correct_height(height)
-        if perfect and self.circle is None and not (self.viewer and self.viewer.vision_debug):
+        if perfect and not (self.viewer and self.viewer.vision_debug):
             return
         self.camera.record(self.data.time,self.data.cam_xpos[self.down_ids],self.data.cam_xmat[self.down_ids])
         if self.hw:

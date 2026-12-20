@@ -1,69 +1,18 @@
-"""A MuJoCo-only stunt with a virtual concentric square in the down-camera feed."""
+"""A MuJoCo-only aerial display around a fixed M12 waypoint."""
 
 import math
 from itertools import permutations
 
-import cv2 as cv
 import numpy as np
 
-import tello_vision as vision
 
-
-def marker(image):
-    """Read the virtual symbol, rejecting flat blobs and ordinary mat dots."""
-    _, mask = cv.threshold(image, 154, 255, cv.THRESH_BINARY)
-    contours, tree = cv.findContours(mask, cv.RETR_TREE, cv.CHAIN_APPROX_SIMPLE)
-    if tree is None:
-        return None
-    for i, (_, _, hole, _) in enumerate(tree[0]):
-        if hole < 0 or tree[0, hole, 2] < 0:
-            continue
-        poly = contours[i]
-        area = cv.contourArea(poly)
-        if (
-            area < 100
-            or len(cv.approxPolyDP(poly, 0.055 * cv.arcLength(poly, True), True)) != 4
-        ):
-            continue
-        center = contours[tree[0, hole, 2]]
-        if not 0.03 < cv.contourArea(center) / area < 0.25:
-            continue
-        return cv.minAreaRect(poly)[0]
+# A choreography waypoint in metres, independent of the Go2's pose.
+CENTER = np.array([-1.0, 1.25])
 
 
 class Show:
     def __init__(self):
-        self.samples = []
-        self.center = None
-        self.last = -math.inf
         self.issued = np.full(5, -1.0)
-
-    def observe(self, sim, i, image, pos, attitude, stamp):
-        if pos[2] < 0.65:
-            return
-        pixel = marker(image)
-        if pixel is None:
-            return
-        # Exposure-time estimate in the simulator's mat coordinate system.
-        origin = pos + attitude @ vision.MOUNT
-        ray = attitude @ vision.AXES @ np.linalg.solve(sim.camera.K, [*pixel, 1.0])
-        if ray[2] >= -0.5:
-            return
-        xy = origin[:2] + ray[:2] * ((0.36 - origin[2]) / ray[2])
-        sim.net.send(i, "circle-sighting", (stamp, *xy.tolist()))
-
-    def receive(self, i, now, packet):
-        stamp, x, y = packet
-        if now - stamp > 0.6:
-            return
-        self.samples = [s for s in self.samples if now - s[0] < 0.65]
-        self.samples.append((stamp, x, y))
-        if len(self.samples) >= 3:
-            pts = np.asarray(self.samples)[:, 1:]
-            middle = np.median(pts, axis=0)
-            if (np.linalg.norm(pts - middle, axis=1) < 0.18).sum() >= 3:
-                self.center = middle
-                self.last = now
 
     def stage(self, sim, i, data):
         stamp, x, y, z = data
@@ -94,34 +43,27 @@ def demo(sim):
     try:
         sim.takeoff()
         sim.speed.fill(0.85)
-        sim.phase = "Circle flyby / finding visual marker"
+        sim.phase = "Circle flyby / locating mat"
         sim.target[:, 2] = 1.68
         start = sim.data.time
-        while (
-            sim.data.time - show.last > 0.6
-            or not sim.mapped.all()
-            or sim.data.time - start < 2
-        ):
+        while not sim.mapped.all() or sim.data.time - start < 2:
             if sim.data.time - start > 10 or not sim.flying.all():
                 raise ValueError(
-                    "No shared visual lock. Check the mat and downward cameras."
+                    "Could not localize all five drones on the Original mat."
                 )
             sim.sleep(0.05)
-        sim.net.log(0, "visual lock", detail=show.center.round(2).tolist())
         # Select slots that minimize the total squared staging distance.
         home = sim.air.position[:, :2].copy()
         offsets = ring(0.0)
         slots = min(
             permutations(range(5)),
-            key=lambda p: np.linalg.norm(home - show.center - offsets[list(p)]),
+            key=lambda p: np.linalg.norm(home - CENTER - offsets[list(p)]),
         )
         start = sim.data.time
         while sim.data.time - start < 5.0:
-            if sim.data.time - show.last > 1.5:
-                raise ValueError("Visual lock lost while forming ring")
             sim.phase = "Circle flyby / forming ring"
             for i in range(5):
-                show.cue(sim, i, show.center + offsets[slots[i]], 1.65 + 0.12 * i)
+                show.cue(sim, i, CENTER + offsets[slots[i]], 1.65 + 0.12 * i)
             sim.sleep(0.05)
         start = sim.data.time
         turn = 10.0
@@ -130,8 +72,6 @@ def demo(sim):
         period = 3.0
         previous = -1
         while sim.data.time - start < turn + 5 * period:
-            if sim.data.time - show.last > 1.5:
-                raise ValueError("Visual lock lost during orbit")
             t = sim.data.time - start
             active = int((t - turn) // period) if t >= turn else -1
             if active != previous:
@@ -148,7 +88,7 @@ def demo(sim):
                 height = 1.8
                 if i == active:
                     height -= 0.65 * math.sin(math.pi * (t - turn) / period) ** 2
-                show.cue(sim, i, show.center + offsets[slots[i]], height)
+                show.cue(sim, i, CENTER + offsets[slots[i]], height)
             sim.sleep(0.05)
         sim.phase = "Circle flyby / return"
         start = sim.data.time

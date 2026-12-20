@@ -334,13 +334,11 @@ class Hardware:
         t = s.data.time
         if self.pending[i] is not None and t + 1e-8 >= self.pending[i][0]:
             stamp = self.pending[i][1]
-            attitude_at_capture, captured = self.pending[i][4:6]
+            captured = self.pending[i][5]
             tr, fix, flow, ms = (self.jobs[i] or self.analyze(i)).result()
             self.ms[i] += ms
             self.pending[i] = self.jobs[i] = None
             s.trackers[i] = tr
-            if s.circle is not None and s.mapped[i]:
-                s.circle.observe(s, i, tr.frame, captured, attitude_at_capture, stamp)
             if not s.pad_enabled[i] or stamp < s.pad_since[i]:
                 fix = None
                 tr.state = "Flow" if flow is not None else "IMU"

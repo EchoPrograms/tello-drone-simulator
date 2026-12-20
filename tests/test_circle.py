@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from test_go2 import setup
 
-from go2_circle import Show, demo, marker
+from go2_circle import Show, demo
 from tello_launch import CIRCLE, resolve
 from tello_settings import defaults, lab_routines
 
@@ -22,19 +22,12 @@ class CircleTest(unittest.TestCase):
         lab_routines(data, True)
         self.assertNotIn(item, data["scripts"])
 
-    def test_symbol_and_fresh_observations(self):
-        frame = np.zeros((240, 320), np.uint8)
-        frame[100:141, 140:181] = 230
-        self.assertIsNone(marker(frame))
-        frame[106:135, 146:175] = 20
-        frame[114:127, 154:167] = 230
-        np.testing.assert_allclose(marker(frame), [160, 120])
-        show = Show()
-        for t in (0.0, 0.8, 0.9):
-            show.receive(0, 1.0, (t, 0.2, -0.1))
-        self.assertIsNone(show.center)
-        show.receive(1, 1.0, (1.0, 0.2, -0.1))
-        np.testing.assert_allclose(show.center, [0.2, -0.1])
+    def test_flyby_leaves_camera_scene_unchanged(self):
+        sim, _ = setup()
+        sim.data.qpos[21:24] = [-1.0, 1.5, 1.25]
+        before = sim.down_frame(3)
+        sim.circle = Show()
+        np.testing.assert_array_equal(sim.down_frame(3), before)
 
     def test_realistic_flyby(self):
         sim, _ = setup()
