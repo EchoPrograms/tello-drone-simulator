@@ -73,7 +73,7 @@ class RenderLane(Q.QObject):
         project = renderer.prepare_view()
         future = self.worker.submit(preview, renderer.renderer, project, frame,
                                     tuple(history), flags, index, size,
-                                    renderer.c.get("room") != "Furnished apartment")
+                                    getattr(renderer, "c", {}).get("room") != "Furnished apartment")
         self.pending = future, key, frame, mode
         future.add_done_callback(self.ready.emit)
 

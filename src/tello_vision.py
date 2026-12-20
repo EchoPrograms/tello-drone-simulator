@@ -1,4 +1,4 @@
-"""Planar downward camera renderer and image-only M12 observations."""
+"""Grayscale downward camera optics and image-only M12 observations."""
 
 import math
 from collections import deque
@@ -69,78 +69,12 @@ def artwork(png):
     return texture, ref
 
 
-# Body-frame silhouettes, in metres. The spinning disks transmit some light.
-_HULL = np.array(
-    [
-        (x, y, z)
-        for x in (-0.036, 0.036)
-        for y in (-0.018, 0.018)
-        for z in (-0.012, 0.018)
-    ]
-)
-_HUBS = np.array([(x, y, 0.015) for x in (-0.044, 0.044) for y in (-0.041, 0.041)])
-_ANGLE = np.linspace(0, 2 * np.pi, 24, endpoint=False)
-_DISK = 0.0381 * np.column_stack(
-    (np.cos(_ANGLE), np.sin(_ANGLE), np.zeros_like(_ANGLE))
-)
-
-
-def occlude(frame, observer, positions, rotations, K, shades):
-    """Project other aircraft into a shutter sample, farthest first."""
-    camera = rotations * [1, -1, -1]
-    view = K @ camera[observer].T
-    bodies = camera @ AXES.T
-    centers = positions - bodies @ MOUNT
-    rays = (centers - positions[observer]) @ view.T
-    for other in np.argsort(-rays[:, 2]):
-        x, y, z = rays[other]
-        if (
-            other == observer
-            or z < 0.025
-            or not (-35 < x < 320 * z + 35 and -35 < y < 240 * z + 35)
-        ):
-            continue
-
-        def pixels(vertices):
-            p = vertices @ bodies[other].T @ view.T + rays[other]
-            return np.int32(np.rint(p[:, :2] / np.maximum(0.01, p[:, 2:])))
-
-        center = tuple(pixels(np.zeros((1, 3)))[0])
-        width = max(1, round(0.005 * K[0, 0] / z))
-        for hub, point in zip(_HUBS, pixels(_HUBS)):
-            cv.line(frame, center, tuple(point), 32, width)
-            cv.circle(frame, tuple(point), width, 38, -1)
-        cv.fillConvexPoly(frame, cv.convexHull(pixels(_HULL)), int(shades[other]))
-        mask = np.zeros(frame.shape, np.uint8)
-        for hub in _HUBS:
-            rim = pixels(_DISK + hub)
-            cv.fillConvexPoly(mask, cv.convexHull(rim), 1)
-            outer = _DISK[:, :2] @ hub[:2] > 0
-            for k in np.flatnonzero(outer):
-                cv.line(
-                    frame,
-                    tuple(rim[k]),
-                    tuple(rim[(k + 1) % len(rim)]),
-                    25,
-                    max(1, width // 2),
-                )
-        frame[mask > 0] = frame[mask > 0] * 0.73 + 7
-
-
 class Camera:
     """Only the image generator receives camera extrinsics from the world."""
 
     def __init__(self, texture, hfov, rng, options):
         self.K = intrinsics(hfov)
         self.rng = rng
-        side = len(texture)
-        self.to_plane = np.array(
-            [
-                [3 / side, 0, -1.5 + 1.5 / side],
-                [0, -3 / side, 1.5 - 1.5 / side],
-                [0, 0, 1],
-            ]
-        )
         grid = np.indices(texture.shape, dtype=np.int16) // 100
         self.maps = {
             "Original": texture,
@@ -150,9 +84,6 @@ class Camera:
 
         self.options = options
         self.room = Room(options)
-        self.lit = {
-            key: self.room.illuminate(value) for key, value in self.maps.items()
-        }
         self.gain = np.ones(5)
         self.exposure = np.ones(5)
         self.history = deque(maxlen=6)
@@ -161,7 +92,7 @@ class Camera:
     def record(self, now, positions, rotations):
         self.history.appendleft((now, positions, rotations.reshape(-1, 3, 3)))
 
-    def capture(self, i, mat, shades, noise_job=None):
+    def capture(self, i, frame, noise_job=None):
         now, positions, rotations = self.history[0]
         position = positions[i]
         view = self.K @ (rotations[i] * [1, -1, -1]).T
@@ -172,11 +103,11 @@ class Camera:
         )
         self.times[i] = now
 
-        # Integrate recent projected images over the exposure, including yaw,
-        # roll, translation and altitude changes. Avoid blending entire frames.
+        # Integrate camera motion over the shutter using the current 3D render.
+        # The blur warp approximates depth at floor level, not the scene itself.
         shutter = min(self.options["shutter_ms"] * 0.001, dt)
         steps = 1 if shutter == 0 else min(5, 1 + math.ceil(shutter / 0.01))
-        image = np.zeros((SIZE[1], SIZE[0]), np.float32)
+        image = frame.astype(np.float32)
         # Adjacent shutter samples often use the same two poses. Reuse
         # their projections, but interpolate and render every sample.
         projections = {}
@@ -190,18 +121,17 @@ class Camera:
                 projections[j] = axes @ plane
             return projections[j]
 
-        for age in np.linspace(0, shutter, steps):
+        if abs(position[2] - FLOOR) > .015 and steps > 1:
+            inverse = np.linalg.inv(projection(0))
+        else:
+            steps = 1
+        for age in np.linspace(0, shutter, steps)[1:]:
             offset = min(age / 0.01, len(self.history) - 1)
             j = int(offset)
             H = projection(j)
             if offset > j:
                 H = H + (offset - j) * (projection(j + 1) - H)
-            sample = cv.warpPerspective(
-                self.lit[mat], H @ self.to_plane, SIZE, borderValue=30
-            )
-            _, p, r = self.history[j]
-            occlude(sample, i, p, r, self.K, shades)
-            image += sample
+            image += cv.warpPerspective(frame, H @ inverse, SIZE, borderMode=cv.BORDER_REPLICATE)
         image /= steps
         # A broad reflection from the virtual ceiling light moves across the
         # sensor as the viewing direction changes. The source is mirrored in
@@ -239,6 +169,7 @@ class Tracker:
         self.ref = ref
         self.inv = np.linalg.inv(intrinsics(hfov))
         self.prev = None
+        self.flow_surface = FLOOR
         self.frame = None
         self.pixels = np.empty((0, 2))
         self.matches = 0
@@ -410,6 +341,12 @@ class Tracker:
             )
 
         flow = None
+        # Optical flow can be dominated by a raised landing surface.
+        # Keep the M12 transform on the floor even when the flow plane changes.
+        flow_plane = transform
+        if self.flow_surface != FLOOR:
+            flow_plane = transform.copy()
+            flow_plane[:2] += (self.flow_surface - FLOOR) * rays[:2]
         if self.prev is not None:
             old, features, plane = self.prev
             # At 30 cm, a single frame of motion can exceed the LK search window.
@@ -417,7 +354,7 @@ class Tracker:
             seed = None
             if velocity is not None and height > 0.19:
                 expected = project(features, plane) - velocity[:2] * dt
-                seed = np.float32(project(expected, np.linalg.inv(transform))).reshape(
+                seed = np.float32(project(expected, np.linalg.inv(flow_plane))).reshape(
                     -1, 1, 2
                 )
             tracked, ok, error = cv.calcOpticalFlowPyrLK(
@@ -433,7 +370,7 @@ class Tracker:
             if mask.sum() >= 5:
                 self.tracks = list(zip(features[mask, 0], tracked[mask, 0]))
                 delta = project(features[mask], plane) - project(
-                    tracked[mask], transform
+                    tracked[mask], flow_plane
                 )
                 flow = np.median(delta, axis=0) / dt
                 if np.linalg.norm(flow) > 2 or (
@@ -442,7 +379,7 @@ class Tracker:
                     flow = None
         features = cv.goodFeaturesToTrack(image, 42, 0.06, 9)
         self.prev = (
-            (image, features, transform)
+            (image, features, flow_plane)
             if features is not None and height > 0.19
             else None
         )

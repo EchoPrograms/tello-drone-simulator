@@ -107,7 +107,10 @@ def assets():
 def visuals(index, color, arms):
     parts = []
 
+    section = None
     def part(kind, attrs, material="frame"):
+        if section and 'name="' not in attrs:
+            attrs = f'name="{section}{index}_{rotor}_{len(parts)}" ' + attrs
         parts.append(f'<geom type="{kind}" contype="0" conaffinity="0" group="2" material="{material}" {attrs}/>')
 
     def strut(start, end, radius, material="frame"):
@@ -153,6 +156,7 @@ def visuals(index, color, arms):
         for vent in range(7):
             part("box",f'size=".0005 .00045 .002" pos="{-.014+vent*.0027} {sign*.0153} -.003"',"prop")
     for rotor,(east,north) in enumerate(arms):
+        section = "spar"
         pivot = f"{east} {north}"
         angle = math.atan2(north,east)
         for anchor in (.16,.69):
@@ -167,6 +171,7 @@ def visuals(index, color, arms):
                                                 (.014,.0037,.0015,"frame"),
                                                 (.017,.0021,.0022,"prop")]:
             part("cylinder",f'pos="{pivot} {height}" size="{radius} {half}"',material)
+        section = "cage"
         for name,height in (("guard",.016),("brace",-.0014)):
             part("mesh",f'name="visual_{name}{index}_{rotor}" mesh="{name}" pos="{pivot} {height}" euler="0 0 {math.degrees(angle)}"')
         for offset in (-.65,.65):
@@ -183,8 +188,9 @@ class Blades:
     def __init__(self, model):
         self.ids = np.array([model.geom(f"prop{index}_{rotor}_{half}").id
                              for index in range(1,6) for rotor in range(4) for half in range(2)])
+        self.owners = model.geom_bodyid[self.ids]
         self.local = model.geom_pos[self.ids]
-        self.pivots = np.repeat(model.site_pos,2,axis=0)
+        self.pivots = np.repeat(model.site_pos[model.actuator_trnid[:20,0]],2,axis=0)
         self.rotation = np.empty((40,3,3))
         for matrix,number in zip(self.rotation,self.ids):
             mj.mju_quat2Mat(matrix.ravel(),model.geom_quat[number])
@@ -192,15 +198,15 @@ class Blades:
         self.last = 0
 
     def update(self, data):
-        self.angle += (data.time-self.last)*np.tile([1,-1,-1,1],5)*70*np.sqrt(data.ctrl)
+        self.angle += (data.time-self.last)*np.tile([1,-1,-1,1],5)*70*np.sqrt(data.ctrl[:20])
         self.last = data.time
         angle = np.repeat(self.angle,2)
-        axis = np.repeat(data.xmat[1:].reshape(5,3,3),8,axis=0)
+        axis = data.xmat[self.owners].reshape(40,3,3)
         spin = np.broadcast_to(np.eye(3),(40,3,3)).copy()
         spin[:,0,0] = spin[:,1,1] = np.cos(angle)
         spin[:,0,1] = -np.sin(angle)
         spin[:,1,0] = np.sin(angle)
         basis = axis @ spin
-        origins = np.repeat(data.xpos[1:],8,axis=0)
+        origins = data.xpos[self.owners]
         data.geom_xpos[self.ids] = origins + np.einsum("nij,nj->ni",axis,self.pivots) + np.einsum("nij,nj->ni",basis,self.local-self.pivots)
         data.geom_xmat[self.ids] = (basis @ self.rotation).reshape(40,9)

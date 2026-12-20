@@ -82,6 +82,7 @@ and the bundled runtime. The render and UI probes need a graphical session.
     python_lab=build/linux/runtime/bin/python3.10
     "$python_lab" -B -m unittest discover -s tests
     "$python_lab" -B tools/lab_bench.py --render --kernels
+    "$python_lab" -B tools/lab_impact_bench.py
     "$python_lab" -B tools/lab_workloads.py --verify
     TELLO_PYTHON_ONLY=1 "$python_lab" -B tools/lab_workloads.py --verify
     "$python_lab" -B tools/lab_ui_bench.py --airborne --automatic

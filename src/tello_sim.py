@@ -52,12 +52,11 @@ def pad_texture():
     return PAD_IMAGE.read_bytes()
 
 
-def scene(starts,c=None):
+def scene(starts,c=None,fragments=(), *, templates=None):
     meshes, files = assets()
     tiles,base=lab_config.floor(c)
-    if c:
-        tiles+='<texture name="bare" type="2d" builtin="flat" rgb1=".18 .22 .27" width="64" height="64"/><texture name="checks" type="2d" builtin="checker" rgb1=".18 .22 .27" rgb2=".23 .27 .32" width="256" height="256"/>'
-    slab,grid=("bare","checks") if c else ("print","print")
+    tiles+='<texture name="bare" type="2d" builtin="flat" rgb1=".18 .22 .27" width="64" height="64"/><texture name="checks" type="2d" builtin="checker" rgb1=".18 .22 .27" rgb2=".23 .27 .32" width="256" height="256"/>'
+    slab,grid="bare","checks"
     files["pad.png"] = pad_texture()
     bodies = []
     motors = []
@@ -88,18 +87,27 @@ def scene(starts,c=None):
             name = f"motor{index}_{rotor}"
             spin = .008 if rotor in (0,3) else -.008
             bodies.append(f"""
-              <geom type="capsule" fromto="0 0 0 {side} {end} 0" size=".005" rgba="0 0 0 0"/>
-              <geom type="cylinder" pos="{side} {end} -.003" size=".008 .017" rgba="0 0 0 0"/>
+              <geom name="arm{index}_{rotor}" type="capsule" fromto="0 0 0 {side} {end} 0" size=".005" rgba="0 0 0 0"/>
+              <geom name="hub{index}_{rotor}" type="cylinder" pos="{side} {end} -.003" size=".008 .017" rgba="0 0 0 0"/>
               <geom name="disk{index}_{rotor}" type="cylinder" pos="{side} {end} .016" size="{RADIUS} .0015" rgba="0 0 0 0"/>
               <site name="{name}" pos="{side} {end} 0" size=".001" rgba="0 0 0 0"/>
             """)
             motors.append(f'<motor site="{name}" gear="0 0 1 0 0 {spin}" ctrlrange="0 .42"/>')
         bodies.append("</body>")
-    floor_extent = "4 4 .1"
-    if c and c.get("room") == "Furnished apartment":
-        w, d, _ = c["dimensions"]
-        floor_extent = f"{w/2} {d/2} .1"
-    return mj.MjModel.from_xml_string(f"""
+    slabs = c.get("footprint") if c else None
+    if slabs:
+        ground = "".join(
+            f'<geom name="slab_{i}" group="3" type="box" pos="{(a+u)/2} {(b+v)/2} -.05" '
+            f'size="{(u-a)/2} {(v-b)/2} .05" {base}/>'
+            for i,(a,b,u,v) in enumerate(slabs)
+        )
+    else:
+        floor_extent = "4 4 .1"
+        if c and c.get("room") == "Furnished apartment":
+            w, d, _ = c["dimensions"]
+            floor_extent = f"{w/2} {d/2} .1"
+        ground = f'<geom group="3" type="plane" size="{floor_extent}" {base}/>'
+    xml = f"""
     <mujoco model="Tello EDU formation lab">
       <option timestep="{1/c['physics_hz'] if c else .002}"/>
       <visual><global offwidth="1280" offheight="720"/><headlight ambient=".27 .27 .29" diffuse=".14 .14 .14" specular=".08 .08 .08"/></visual>
@@ -119,14 +127,27 @@ def scene(starts,c=None):
         <light name="ceiling" pos="-.45 .4 3.2" dir=".12 -.1 -1" cutoff="54" exponent="1" attenuation="1 0 .015" castshadow="true"/>
         <light name="daylight" pos="3 1.5 3" dir="-1 -.38 -1" directional="true" castshadow="true"/>
         <light pos="1 0 0" dir="-.5 0 1" directional="true" castshadow="false" diffuse=".46 .45 .43" specular=".12 .12 .12"/>
-        <geom group="3" type="plane" size="{floor_extent}" {base}/>
-        <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .01" pos="0 0 -.009" rgba=".06 .06 .06 1"/>
+        {ground}
+        <!-- Extend the collision volume below the floor so the underside
+             cannot trap landing feet against the plane during impact. -->
+        <geom group="3" name="m12" type="box" size="{PAD_SIDE/2} {PAD_SIDE/2} .1" pos="0 0 -.099" rgba=".06 .06 .06 1"/>
         <geom group="3" name="pad_surface" type="mesh" mesh="artwork" pos="0 0 .002" material="Original" contype="0" conaffinity="0"/>
         {lab_config.geometry(c)}
         {''.join(bodies)}
       </worldbody>
       <actuator>{''.join(motors)}</actuator>
-    </mujoco>""",assets=files)
+    </mujoco>"""
+    if c and (templates is not None or fragments):
+        from xml.etree import ElementTree as ET
+        from tello_fracture import SplitScene, separate
+        world = ET.fromstring(xml)
+        if templates is not None:
+            templates.append(SplitScene(world, files))
+        if fragments:
+            separate(world.find("worldbody"), fragments)
+            world.find("option").set("integrator", "implicitfast")
+            xml = ET.tostring(world, encoding="unicode")
+    return mj.MjModel.from_xml_string(xml, assets=files)
 
 
 class Finished(Exception):
@@ -136,11 +157,13 @@ class Finished(Exception):
 class SimFlight:
     def __init__(self, plan, args):
         self.colors = COLORS
-        shades = {"BLUE":55,"RED":88,"GREEN":155,"BLACK":25,"YELLOW":210}
-        self.shades = [shades[c.removesuffix("-NEW")] for c in COLORS]
         self.config=getattr(args,"config",None)
         self.hw=None
-        self.model = scene(getattr(args, "starts", PARK_X_CM),self.config)
+        self.starts = getattr(args, "starts", PARK_X_CM)
+        self.fragments = ()
+        self.templates = []
+        self.model = scene(self.starts,self.config, templates=self.templates)
+        self.asset_set = self.model
         if self.config:
             # Small body details share display group 5. Contact bodies stay in group 0.
             mask=(self.model.geom_group==2)&(self.model.geom_rbound<.009)
@@ -153,13 +176,17 @@ class SimFlight:
         self.fall_until = None
         self.fleet(5)
         self.data = mj.MjData(self.model)
+        self.tumble_time = np.zeros(5)
         self.damage = tello_collision.RotorDamage(self.model)
         mj.mj_forward(self.model,self.data)
-        self.xyz = self.data.qpos.reshape(5,7)[:,:3]
-        self.rates = self.data.qvel.reshape(5,6)
+        self.xyz = self.data.qpos[:35].reshape(5,7)[:,:3]
+        self.rates = self.data.qvel[:30].reshape(5,6)
         self.target = np.zeros((5,3))
         self.mapped = np.zeros(5,bool)
         self.speed = np.full((5,1),.45)
+        self.stick_xy = np.zeros((5,2))
+        self.stick_limit = np.zeros(5)
+        self.stick_until = np.zeros(5)
         self.viewer = None
         self.rounds = 0
         self.cycle_length = len(plan.origin_cycle) if plan else 0
@@ -177,6 +204,7 @@ class SimFlight:
         self.fractional_ticks = 0.
         self.power=np.zeros((5,4))
         self.closest = np.inf
+        self.scenario_seed = args.seed
         self.rng = np.random.default_rng(args.seed)
         self.pairs = np.triu_indices(5,1)
         self.landing = False
@@ -202,15 +230,21 @@ class SimFlight:
         mode = "perfect" if defaults.get("profile") == "Perfect" else "realistic"
         self.configure_position(getattr(args,"position",mode),getattr(args,"hfov",vision.DEFAULT_HFOV))
         self.floor_ids = {self.model.geom("m12").id, 0}
+        for i in range(len(defaults.get("footprint", []))):
+            self.floor_ids.add(self.model.geom(f"slab_{i}").id)
         if self.config:
             from lab_physics import Hardware
             self.air.advanced=True
             self.hw=Hardware(self,self.config,args.seed)
-            self.damage.enable_guards(self.model)
+            self.damage.enable_guards(self.model, structural=True)
             self.floor_ids.update(self.hw.surfaces)
             self.net.configure(self.config,args.seed)
             self.air.airflow=self.config["airflow"]
             self.camera.room.apply_view(self.model,self.mat,self.camera.maps[self.mat],self.print_png)
+
+    def down_frame(self, i):
+        from down_scene import render
+        return render(self, i)
 
     def configure_position(self,mode,hfov,optics=None):
         if getattr(self,"position_mode",None)==mode and self.hfov==hfov and (optics is None or optics==self.optics):
@@ -269,7 +303,9 @@ class SimFlight:
 
     def end_flight(self, i):
         """Disarm without carrying an in-flight camera update into the next launch."""
+        self.stick_limit[i] = 0
         self.flying[i] = False
+        self.tumble_time[i] = 0.
         self.radio.descending[i] = False
         self.fix_time[i] = -np.inf
         self.camera.times[i] = -1
@@ -291,6 +327,7 @@ class SimFlight:
         # acquiring map coordinates cannot pull a hovering aircraft sideways.
         self.target[i,:2]=xy+R[:2,:2]@(self.target[i,:2]-air.position[i,:2])
         air.position[i,:2]=xy
+        self.stick_xy[i] = R[:2,:2] @ self.stick_xy[i]
         air.velocity[i]=R@air.velocity[i]
         air.rotation[i]=R@air.rotation[i]
         self.yaw_goal[i]+=angle
@@ -325,7 +362,7 @@ class SimFlight:
     def navigation(self,rotation,gyro):
         air=self.air
         perfect=self.position_mode=="perfect"
-        air.sense(rotation,self.data.qacc.reshape(5,6)[:,:3])
+        air.sense(rotation,self.data.qacc[:30].reshape(5,6)[:,:3])
         if self.hw:self.hw.transducers(gyro)
         if perfect:
             air.rotation[:] = rotation
@@ -348,7 +385,7 @@ class SimFlight:
         if (self.ticks//5*self.optics["camera_fps"])%100 >= self.optics["camera_fps"]:
             return
         for i in np.flatnonzero(self.flying):
-            image,dt=self.camera.capture(i,self.mat,self.shades)
+            image,dt=self.camera.capture(i,self.down_frame(i))
             if dt>.25:
                 self.trackers[i].prev=None
             attitude=air.rotation[i]
@@ -367,6 +404,7 @@ class SimFlight:
         return self.viewer is not None and self.viewer.pending is not None
 
     def change_routine(self, plan, cycles):
+        self.stick_limit.fill(0)
         self.single = False
         self.single_index=0
         self.landing = False
@@ -407,6 +445,7 @@ class SimFlight:
         self.radio.monitor = True
 
     def begin_descent(self, i):
+        self.stick_limit[i] = 0
         self.target[i, :2] = self.air.position[i, :2]
         self.target[i, 2] = -.08
         self.speed[i] = .45
@@ -447,8 +486,10 @@ class SimFlight:
                     raise Finished
 
     def control(self):
+        if self.damage.structural and self.damage.damaged.any():
+            self.damage.recover_jams(self)
         self.safety()
-        rotation = self.data.xmat[1:].reshape(5,3,3)
+        rotation = self.data.xmat[1:6].reshape(5,3,3)
         self.net.step()
         if getattr(self,"sdk_replies",None):
             pending=[]
@@ -460,6 +501,16 @@ class SimFlight:
             self.recorder.frame(self)
         gyro = self.air.navigate(self.rates)
         self.navigation(rotation,gyro)
+        if self.flying.any():
+            # Estimated tilt or fast roll/pitch, independent of part failures.
+            # A new takeoff always gets its own attitude observation window.
+            unstable = (self.air.rotation[:,2,2] < .42) | (np.abs(gyro[:,:2]) > 12.).any(axis=1)
+            self.tumble_time[~unstable] = 0.
+            self.tumble_time[unstable & self.flying] += self.stride*self.model.opt.timestep
+            for i in np.flatnonzero(self.tumble_time + 1e-9 >= .10):
+                self.end_flight(i)
+                self.radio.reason[i] = "excessive tilt or rotation"
+                self.net.log(i, "disarm", detail=self.radio.reason[i])
         if not self.flying.any():
             # Disarmed motors receive zero demand. Residual shaft load,
             # battery sag, startup noise and contact damage still evolve.
@@ -493,6 +544,21 @@ class SimFlight:
             h.trim[~self.flying]=0
             h.trim[self.flying]=np.clip(h.trim[self.flying]+.035*(request-self.air.velocity)[self.flying,2],-1.5,1.5)
             acceleration[:,2]+=h.trim
+        # Manual velocity loop, using only onboard estimates. Expired sticks
+        # brake first, then capture a hover target where braking finished.
+        for i in np.flatnonzero(self.stick_limit):
+            if self.radio.descending[i] or not self.flying[i]:
+                self.stick_limit[i] = 0
+                continue
+            self.target[i,:2] = self.air.position[i,:2]
+            velocity = self.air.velocity[i,:2]
+            active = self.data.time < self.stick_until[i]
+            desired = self.stick_xy[i] if active else 0.
+            gain = self.hw.velocity_gain[i,0] if self.hw else 4.
+            command = gain*(desired-velocity)
+            acceleration[i,:2] = command * min(1., self.stick_limit[i]/max(1e-6,np.linalg.norm(command)))
+            if not active and np.linalg.norm(velocity) < .08:
+                self.stick_limit[i] = 0
         acceleration[:,2] += 9.81
         local = np.einsum("nji,nj->ni",self.air.rotation,acceleration)
         yaw = self.air.yaw
@@ -522,19 +588,23 @@ class SimFlight:
             if self.ticks%self.stride==0:
                 self.control()
             if self.hw:self.hw.motor_step()
-            else:self.data.ctrl[:] += self.air.response*(self.power.ravel()-self.data.ctrl)
+            else:self.data.ctrl[:20] += self.air.response*(self.power.ravel()-self.data.ctrl[:20])
             mj.mj_step(self.model,self.data)
             previous = self.damage.contacts_now
-            self.damage.contacts(self.model,self.data)
+            broken = self.damage.contacts(self.model,self.data)
             if self.damage.contacts_now:
                 for a,b in sorted(self.damage.contacts_now - previous):
-                    self.net.log(a-1, "aircraft contact", detail=b)
+                    if b > 5:
+                        body = self.model.body(b).name
+                        detail = body
+                        self.net.log(a-1, "aircraft contact", detail=detail)
+                    else:
+                        self.net.log(a-1, "aircraft contact", detail=b)
+            if broken:
+                from tello_fracture import fracture
+                fracture(self, broken)
             if self.damage.damaged.any():
                 self.power[self.damage.failed]=0
-                cutoff = self.data.time >= self.damage.cutoff
-                for i in np.flatnonzero(cutoff & self.flying):
-                    self.end_flight(i)
-                self.power[cutoff] = 0
             if self.position_mode=="perfect":
                 self.air.position[:]=self.xyz
                 self.air.velocity[:]=self.rates[:,:3]
@@ -543,7 +613,9 @@ class SimFlight:
                 self.incomplete=True;raise Finished
             if self.fall_until is not None and self.data.time >= self.fall_until:
                 self.fall_until = None
-                if not self.flying.any() and not self.landing and not (self.viewer and getattr(self.viewer,"manual",False)):
+                if (not self.flying.any() and not self.landing
+                        and self.phase != tello_collision.RACE
+                        and not getattr(self.viewer, "manual", False)):
                     raise Finished
             if self.viewer and self.ticks%(2*self.stride)==0:
                 self.viewer.sync()
@@ -556,7 +628,7 @@ class SimFlight:
             selected = np.arange(5) == self.single_index
         if tello != "All":
             selected &= np.arange(5) == tello-1
-        launching = selected & ~self.flying & ~self.damage.damaged
+        launching = selected & ~self.flying
         if np.any(launching & ((self.air.charge <= RESERVE) | ~self.radio.link)):
             raise ValueError("Takeoff refused / battery reserve or link offline")
         self.phase = "Takeoff" if launching.any() else "Transition"
@@ -658,7 +730,7 @@ class SimFlight:
         self.net.log(i,"motor cut")
         self.end_flight(i)
         self.radio.reason[i] = "motor cut"
-        self.data.ctrl.reshape(5,4)[i] = 0
+        self.data.ctrl[:20].reshape(5,4)[i] = 0
         self.power[i] = 0
         if self.hw:
             self.hw.rpm[i] = 0
@@ -690,14 +762,12 @@ class SimFlight:
         try:
             while stable < 3:
                 self.sleep(.1)
-                active = self.flying & ~self.damage.damaged
+                active = self.flying.copy()
                 if self.single:
                     active[np.arange(5)!=self.single_index]=False
                 if not active.any():
                     if self.fall_until is not None:
                         self.sleep(1)
-                    if self.damage.damaged.any():
-                        raise Finished
                     return
                 error = (self.target - self.air.position)[active]
                 close = np.linalg.norm(error, axis=1).max() < .055
@@ -966,11 +1036,6 @@ def run(flight,args,name,window):
     plan = plan_for(name)
     if window and not window.reset_requested and hasattr(window,"sim"):
         sim = window.sim
-        if sim.damage.damaged.any() and name not in ("manual","idle"):
-            if sim.flying.any():
-                sim.land()
-            window.status="Rotor damage / reset with R"
-            return
         if name != "idle":
             sim.change_routine(plan,args.cycles)
     else:
@@ -986,7 +1051,15 @@ def run(flight,args,name,window):
             args.paused = False
             window.paused = True
             window.sync()
-    if (window.record if window else args.record or args.trials>1 or args.compare):
+    automatic = None
+    lab = window if hasattr(window, "start_recording") else None
+    if lab:
+        lab.routine = (name, control, argv)
+        if sim.recorder and name != "idle":
+            sim.recorder.meta["routines"].append(name)
+        elif lab.record and not sim.recorder and name != "idle":
+            automatic = lab.start_recording(automatic=True)
+    elif (window.record if window else args.record or args.trials>1 or args.compare):
         directory=getattr(args,"output_dir",None) or research.folder("flight")
         sim.recorder=research.Recorder(directory,sim,args,name,control,argv)
         if window:
@@ -998,7 +1071,12 @@ def run(flight,args,name,window):
         sim.incomplete=True
         raise
     finally:
-        if sim.recorder:
+        if lab:
+            # A manual clip can outlive this routine, even if F9 replaced
+            # its automatic recording while the script was running.
+            if automatic is not None and sim.recorder is automatic:
+                lab.finish_recording()
+        elif sim.recorder:
             recorder=sim.recorder
             sim.recorder=None
             recorder.close(sim)
@@ -1056,7 +1134,7 @@ def execute_routine(flight,sim,name,control,argv,args,window,plan_for):
     if sim.damage.damaged.any():
         print("Damaged drones:",np.flatnonzero(sim.damage.damaged)+1)
         if window:
-            window.status="Rotor damage / reset with R"
+            window.status = sim.damage.notice(sim)
     elif 100*sim.closest < flight.MIN_SLOT_SEPARATION_CM:
         print(f"WARNING: simulated separation fell below {flight.MIN_SLOT_SEPARATION_CM} cm during flight")
         if window:

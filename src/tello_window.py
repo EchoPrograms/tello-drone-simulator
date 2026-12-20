@@ -128,6 +128,7 @@ class Window:
             self.sim = sim
             self.apply_mat()
             self.blades = Blades(sim.model)
+            self.blade_model = sim.model
         self.reset_requested = False
         self.active = True
         self.stop = self.paused = False
@@ -138,8 +139,11 @@ class Window:
         model = self.sim.model
         model.geom("pad_surface").matid[0] = model.material(self.sim.mat).id
         camera=self.sim.camera
-        texture=camera.room.apply_view(model,self.sim.mat,camera.maps[self.sim.mat],self.sim.print_png)
-        mj.mjr_uploadTexture(model,self.context,texture)
+        assets = self.sim.asset_set
+        # Grid and Slate have their own materials. Preserve the lit print for
+        # both observer and sensor contexts when changing mats mid-flight.
+        texture=camera.room.apply_view(assets,"Original",camera.maps["Original"],self.sim.print_png)
+        mj.mjr_uploadTexture(assets,self.context,texture)
 
     def zoom(self, window, horizontal, vertical):
         self.overview = False
@@ -342,6 +346,9 @@ class Window:
         sim = self.sim
         if self.focus is not None:
             self.camera.lookat[:] = sim.xyz[self.focus]
+        if self.blade_model is not sim.model:
+            self.blades = Blades(sim.model)
+            self.blade_model = sim.model
         self.blades.update(sim.data)
         mj.mjv_updateScene(sim.model,sim.data,self.options,None,self.camera,mj.mjtCatBit.mjCAT_ALL,self.scene)
         if self.ghosts:
@@ -374,7 +381,7 @@ class Window:
             line(number,f"{number}   {label}",name,self.selected==name and self.running_item==item)
         line(24,f"Pos   {self.position_mode.title()}  [F3]","position")
         line(25,"Ghosts   [G]","ghosts",self.ghosts)
-        line(26,"Collision demo   [K]","collision-demo",self.selected=="collision-demo")
+        line(26,"Crash test   [K]","collision-demo",self.selected=="collision-demo")
         line(27,"Settings   [F2]","settings")
         if not self.manual:
             line(22,"Vision   [V]","vision",self.vision_debug)
@@ -415,7 +422,7 @@ class Window:
             status += "   /   " + sim.notice
         if sim.damage.damaged.any():
             ids=", ".join(str(i+1) for i,damaged in enumerate(sim.damage.damaged) if damaged)
-            status=f"Rotor damage on {ids}   /   R to repair"
+            status = f"Drone {ids} / " + sim.damage.notice(sim)
         if self.pending:
             status = "Starting..."
         label = self.running_item["label"] if self.running_item else self.selected

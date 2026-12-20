@@ -75,12 +75,23 @@ The main demo opens with **Arrow**, then runs **Diamond** and **Square**. Choose
    Network shows the selected aircraft's
    recent messages. Events covers the fleet. Performance shows viewer FPS,
    simulated time per wall second, processing load and camera timing.
-5. Press L to land. Open Review or F10 for the last Lab recording.
-   Scrub, step, reverse, adjust speed, jump to command events, compare another
-   flight or export review.mp4. Enable Record video in Settings before a
-   recording to store downward JPEG frames at the recording cadence. Front
-   views in replay are rendered from poses. Legacy recordings still use
-   `--replay DIRECTORY` with the classic viewer.
+5. Click **Record (F9)** to start a clip at any point. **Stop and save (F9)**
+   ends the clip while the simulation continues. A clip spans routine changes
+   until you stop it, reset, restore a snapshot or close Lab. Only simulation
+   time advances the recording. An idle or paused clip can contain one frame.
+6. Open **Recordings** to see saved clips under `sim-runs/flight-*`.
+   Turn on **Auto-record routines** for one recording per routine. A manual
+   clip already running takes precedence. **Include down cameras** saves
+   airborne JPEG frames with new recordings. Front views are reconstructed
+   from poses. The camera column reports whether JPEGs were saved.
+7. End the flight with **Land (L)**. Double-click a recording or use **F10**
+   for the latest. **Ctrl+O** opens a folder, including interrupted runs with
+   complete frames. **Space** plays or pauses. Drag the timeline, step by
+   frame, jump to an event or switch on **Reverse**. Playback speed is
+   independent of simulation speed. Keep reviewing while switching tabs.
+   Use **Recordings → Export MP4** to save a rendered view or **Back to live**
+   to return. Classic recordings use `--replay DIRECTORY`.
+
 
 ### Viewport performance
 
@@ -96,6 +107,12 @@ optional native acceleration and benchmark commands.
 
 M enters or leaves manual mode. T toggles takeoff and landing on the selected
 aircraft. Use WASD to translate, Left/Right or Q/E for yaw and Up/Down for height.
+In Lab, set **Aircraft → Manual speed** from 0.5 to 8 m/s. This is
+a full-stick horizontal request. At higher settings the controller banks
+more steeply. Motor authority, wind and drag limit actual speed. Release
+the sticks to brake and hold. Flight can leave the mat. Expect drift beyond
+the printed pattern and allow room to stop before walls.
+
 Press C or select a Fleet row to switch aircraft. Release and press movement
 keys again after switching or returning to the window. In manual flight,
 keyboard movement takes priority over list and selector navigation. Open
@@ -115,7 +132,7 @@ This changes the surrounding floor, backdrop and map margins independently
 of the interface theme. It preserves the mat, lighting and aircraft cameras.
 Lab remembers this choice when you close the window.
 G toggles estimates, V shows all cameras and X
-cycles the inspector feed. F9 toggles recording for subsequent flights.
+cycles the inspector feed. F9 starts or saves a clip. F10 opens the latest saved recording.
 F11 toggles the presentation view. Environment contains shortcut bindings.
 View switches between light and dark palettes. Use Routines to discover
 repository scripts, edit arguments, reorder, restore defaults or import and
@@ -132,10 +149,33 @@ The Standard and TT settings apply approximate mass differences to the EDU
 body. No DJI firmware is used. Motor RPM, thrust and braking, center of mass,
 temperature, battery health, cycle aging, wear, wind and surface forces are
 engineering approximations. Collision contacts can bend blades, crush guards
-or jam motors. Guard damage changes visible shape and thrust, with fixed
-contact geometry. Lab uses the configured mass for thrust demand and motor
+or jam motors. In Lab, contact forces and bending loads can
+also fracture guards and motor arms, even on parked aircraft. Detached pieces
+carry their own mass and inertia. The solver handles subsequent impacts.
+Inspect Events for the part and equivalent load. Damage never blocks a
+manual or scripted takeoff command. The controller still commands four
+motors. A jammed rotor or missing arm produces zero thrust at that corner,
+so an attempt can tip the drone over. Normal link and battery checks apply.
+
+With all arms attached, a temporary jam clears after 0.35 s upright at rest
+with rotors clear. If flipped, use P to reposition the drone, then leave
+Placement. Press T in manual mode to try again. R repairs the fleet and
+removes debris.
+
+A feet-first landing within 12 degrees of upright on a nearly horizontal
+static surface does not fracture parts from the support reaction. Impacts
+against walls and moving bodies still count. This is a modeling choice.
+
+The assumed guard and arm thresholds (18 and 48 N equivalent) and masses
+(1.1 and 4.2 g per part) are illustrative. A spring approximation returns
+30% of the estimated elastic energy at yield as opposing impulses.
+The model does not resolve crack propagation or individual plastic shards.
+The viewer keeps its lights, mat texture and cameras across fractures.
+A short physics delay can remain when MuJoCo recompiles the changed bodies.
+
+Lab uses the configured mass for thrust demand and motor
 RPM for current, heating and charge consumption. During descent, a valid
-range below 6 cm reduces lift. Disarming still requires sustained contact
+range below 6 cm reduces lift. Normal landing still requires sustained contact
 with an upward-facing surface. A wall scrape cannot count as touchdown. Worn packs can reach
 reserve earlier than the nominal fresh 7–8 minute flight.
 
@@ -145,15 +185,11 @@ biases. It accepts gated pressure, multi-ray range, optical flow, M12 position
 and visual yaw updates. Confidence describes the filter model. It is not a
 guarantee of accuracy. Perfect uses physical navigation state. Custom uses
 the editable parameters. Measured uses selected log fits. The simulator
-still knows contact, damage and charge for physical and safety logic.
+uses contact and charge for landing and battery checks. The physics model
+and inspector track damage separately from the flight controller.
 
-Room editor supports built-in layouts and custom metric dimensions.
-Choose **Furnished apartment** for a 12 × 6 m bedroom, lounge and study.
-Home and Top down show the complete layout. Placement remains centered
-on the 3 m launch mat. The observer can see through walls while the front
-cameras see opaque partitions. The standard manual flight limits still apply.
-
-Select an object type and click to add, drag to move or right-click to delete.
+Room editor supports built-in layouts and custom metric dimensions. The furnished apartment spans 14 × 10 m with a stepped perimeter and connecting halls. Select
+an object type and click to add, drag to move or right-click to delete.
 Edit the selected object's coordinates and size below the plan, then Update.
 Additional mats reuse the same print and lack independent global IDs.
 The downward view approximates objects with projected top faces and shadows.
@@ -208,7 +244,7 @@ sensor history, estimator covariance, random generators and queued messages.
 Restore from File while idle with the same profile. This continues physical
 state and outstanding commands. The external Python call stack, live client
 connections and video encoder are outside the snapshot. Interrupted recorded
-runs retain flushed data. Open the directory in Review to read complete
+runs retain flushed data. Open the directory with Ctrl+O to read complete
 frames. Save snapshots separately before long experiments.
 
 ### Local integrations
@@ -341,7 +377,6 @@ For batch runs use `./tello-sim movement_test --headless` or
 Choices come from the selected planner. On Linux the launcher uses Bubblewrap with
 a private network namespace and a read-only checkout. Windows has no OS sandbox. No SDK hardware
 transport, device discovery, packet capture or physical aircraft are involved.
-The Go2 dashboard and its ROS graph are independent of this lab.
 
 ## Rotor strikes and collision demo
 
@@ -349,25 +384,36 @@ https://github.com/user-attachments/assets/a7fa0980-7710-46d5-9c2d-98665eb7ff2a
 
 In this staged five-drone simulation, MuJoCo registered contact between all ten pairs. Each drone jammed at least one rotor and fell. The overhead and close-up replays show the same impacts at one-quarter and one-fifth speed.
 
-### Built-in two-drone demo
+## Continuous crash test
 
-Press **K** or click **Collision demo**. For the standard starting positions
-use R first. In a fresh session only drones 1 and 3 take off. They cross on
-offset paths at 1.05 m, reversing for up to three passes if they miss.
-Use Space to pause or F to follow a drone. K runs only in the simulator.
-The local routine lives in `tello_collision.py`. You can also select
-Simulator collision demo in F2 or use `./tello-sim collision-demo --headless`.
+Select **Crash test (K)** under Routines and click Run, or press **K**.
+All five drones take off and independently chase random points over the mat
+at the same altitude. They request full horizontal speed (8 m/s). Acceleration,
+turns, radio delay and tracking error affect actual speeds and paths. The
+mat sets the target area. Drones can overshoot its edges.
+
+The test ignores the cycle count and continues after collisions. After a
+tumble, the routine retries takeoff after two simulated seconds, even if
+an arm is missing. Damage and debris persist. A depleted battery, lost
+link or emergency motor cut can keep a drone on the ground. The routine
+stays active even when all drones are down.
+
+Use **Space** to pause, **Land** to stop, or **R** to reset and repair.
+The local routine lives in `tello_collision.py`. In headless mode use
+`./tello-sim collision-demo --headless` and press Ctrl+C to stop.
 
 The same contact logic applies to other flights. Each physics step checks
 solver impulses between an active rotor disk and another aircraft. Weak
 contact temporarily reduces thrust. A strong strike or sustained rubbing
 jams the affected rotor. Uneven motor thrust and impact forces drive the
-tumble. The remaining motors on that aircraft disarm after 0.24 s.
-The viewer identifies damaged aircraft. Press R to reset and repair.
+tumble. The controller disarms if estimated tilt exceeds about 65° or
+the roll or pitch gyro exceeds 12 rad/s for 0.10 s continuously. This
+check applies to every aircraft, including intact ones. A new takeoff
+starts a fresh observation period. These are simulator assumptions.
 
 The collision model approximates spinning blades with swept disks. Guard
 flex, individual blade fracture and ESC behavior are not measured. Strike
-thresholds and cutoff delay are simulation estimates. A near miss, a
+thresholds and tumble detection settings are simulation estimates. A near miss, a
 recoverable bump and a crash are all possible. This example never invokes
 the selected repository's flight scripts or a physical drone.
 
@@ -522,10 +568,16 @@ when at least seven dots are visible. It checks their geometric agreement
 with the map independently of the previous XY estimate. If the fit fails,
 optical flow can still estimate movement without correcting absolute drift.
 
-Each aircraft has its own tracker. OpenCV renders a pinhole view of the same
-SVG artwork through the MuJoCo camera transform with approximate occlusion,
-blur and pixel noise. This fast planar renderer omits detailed shadows and
-reflections. The tracker receives grayscale pixels, measured altitude and
+Each aircraft has its own tracker. MuJoCo renders the full scene from its
+downward camera, including opaque walls, other drones and debris.
+The renderer converts RGB to grayscale before exposure and sensor effects.
+The raw preview and OpenCV share the same frame. Shutter blur approximates
+camera motion at floor depth. Independently moving objects are rendered at
+one instant per frame. Headless runs also require an OpenGL context for
+active cameras. Linux uses EGL by default for the sensor worker.
+
+
+The tracker receives grayscale pixels, measured altitude and
 estimated attitude. It projects dot centroids onto the ground, votes for
 translations against the reference map, then fits correspondences with RANSAC.
 M12 indicates a map fix. Flow indicates Lucas–Kanade motion updates and IMU
@@ -546,7 +598,7 @@ from the barometer are rejected for altitude correction. The camera projects
 nearby hulls, arms, guards and spinning rotor disks. The controller integrates
 gyro readings and uses gravity to correct tilt when nearly stationary.
 Relative moves follow estimated heading. SDK yaw increases clockwise.
-Manual yaw is approximate. Touchdown, rotor damage, battery reserve and
+Manual yaw is approximate. Touchdown, battery reserve and
 link availability still use simulator state directly.
 
 This is a simulator implementation using the reconstructed mat. It is not

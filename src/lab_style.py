@@ -1,5 +1,7 @@
 """Shared workstation palette, control sizes and data tables."""
 
+from pathlib import Path
+
 from PySide6 import QtWidgets as W, QtCore as Q, QtGui as G
 
 DARK = dict(
@@ -38,12 +40,14 @@ RADIUS = 2
 
 def theme(light):
     t = LIGHT if light else DARK
+    Q.QDir.setSearchPaths("labicons", [str(Path(__file__).resolve().parent)])
     app = W.QApplication.instance()
     palette = app.style().standardPalette()
     for role, key in (
         ("Window", "panel"),
         ("Button", "panel"),
         ("Base", "field"),
+        ("AlternateBase", "base"),
         ("Text", "text"),
         ("WindowText", "text"),
         ("ButtonText", "text"),
@@ -71,12 +75,12 @@ def theme(light):
     QWidget:disabled {color:$inactive;}
     QPushButton:disabled,QComboBox:disabled {color:$inactive;}
     QPushButton:disabled:checked {background:$surface;border-color:$line;}
-    QPushButton:focus,QComboBox:focus,QLineEdit:focus,QListWidget:focus,QSpinBox:focus,QTabBar:focus,QTableWidget:focus,QCheckBox:focus {border:1px solid $focus;}
+    QPushButton:focus,QComboBox:focus,QLineEdit:focus,QListWidget:focus,QTreeWidget:focus,QSpinBox:focus,QTabBar:focus,QTableWidget:focus,QCheckBox:focus {border:1px solid $focus;}
     QTabBar::tab {padding:5px 12px;color:$dim;border-bottom:2px solid transparent;}
     QTabBar::tab:selected {background:$field;color:$text;border-bottom:2px solid $focus;}
     QTabWidget::pane {border:0;}
-    QListWidget,QTableWidget,QPlainTextEdit {background:$field;border:0;selection-background-color:$selected;selection-color:white;alternate-background-color:$base;}
-    QListWidget,QTableWidget {border:1px solid transparent;}
+    QListWidget,QTableWidget,QTreeWidget,QPlainTextEdit {background:$field;border:0;selection-background-color:$selected;selection-color:white;alternate-background-color:$base;}
+    QListWidget,QTableWidget,QTreeWidget {border:1px solid transparent;}
     QHeaderView::section {background:$base;color:$dim;border:0;padding:3px 6px;border-right:1px solid $line;}
     QListWidget::item {padding:5px 6px;}
     QLabel#heading {max-height:20px;font-weight:600;padding:2px 0;}
@@ -89,7 +93,15 @@ def theme(light):
     QMenu::item {padding:5px 20px;}
     QSplitter::handle {background:$line;}
     QSplitter::handle:hover {background:$focus;}
-    QCheckBox {spacing:5px;}
+    QTreeWidget::item {padding:3px 5px;}
+    QTreeWidget::item:!selected:hover {background:$hover;}
+    QTreeWidget::item:selected {background:$selected;color:white;}
+    QCheckBox {spacing:6px; border:1px solid transparent; padding:2px;}
+    QCheckBox::indicator {width:14px; height:14px; background:$field; border:1px solid $dim; border-radius:$radius;}
+    QCheckBox::indicator:checked {image:url(labicons:checkmark.svg); background:$selected; border-color:$focus;}
+    QCheckBox::indicator:checked:disabled {background:#5c6872; border-color:$inactive;}
+    QCheckBox::indicator:unchecked:hover {background:$hover; border-color:$focus;}
+    QCheckBox::indicator:unchecked:disabled {background:$surface; border-color:$inactive;}
     """
     for k, v in dict(t, radius=f"{RADIUS}px").items():
         css = css.replace("$" + k, v)

@@ -99,8 +99,9 @@ class PerformanceChecks(TestCase):
         noise = POOL.submit(
             sim.hw.vision_rng.standard_normal, (240, 320), dtype=np.float32
         )
-        image, dt = cam.capture(0, sim.mat, sim.shades, sensor)
-        reference, expected_dt = other.capture(0, sim.mat, sim.shades)
+        scene = sim.down_frame(0)
+        image, dt = cam.capture(0, scene, sensor)
+        reference, expected_dt = other.capture(0, scene)
         np.testing.assert_array_equal(image, reference)
         self.assertEqual(dt, expected_dt)
         self.assertEqual(cam.rng.bit_generator.state, other.rng.bit_generator.state)

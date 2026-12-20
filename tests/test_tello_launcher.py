@@ -11,6 +11,30 @@ from tello_sim import Finished, SimFlight
 
 
 class FlightPresets(unittest.TestCase):
+    def test_crash_test_layout_upgrade(self):
+        original = settings.defaults(["arrow", "column"])
+        for _ in range(2):
+            settings.lab_routines(original)
+        items = original["scripts"]
+        self.assertEqual(len(items), 3)
+        self.assertEqual(launcher.resolve(items[-1], "centralized")[0], "collision-demo")
+        items.pop()
+        self.assertEqual(len(settings.lab_routines(original)["scripts"]), 2)
+        existing = settings.defaults(["collision-demo"])
+        self.assertEqual(len(settings.lab_routines(existing)["scripts"]), 1)
+
+    def test_retired_flyby_layout(self):
+        data = settings.defaults(["arrow", "collision-demo"])
+        data.update(circle_added=True, crash_test_added=True)
+        data["scripts"][0]["label"] = "Circle flyby"
+        expected = data["scripts"].copy()
+        data["scripts"].insert(1, dict(file="Simulator Go2 circle flyby", label="Custom", args=""))
+        settings.lab_routines(data)
+        self.assertNotIn("circle_added", data)
+        self.assertEqual(data["scripts"], expected)
+        with self.assertRaises(ValueError):
+            launcher.preset("circle-flyby")
+
     def test_override_controller(self):
         a = launcher.preset("column")
         b = dict(a, args="--formation column --control decentralized")

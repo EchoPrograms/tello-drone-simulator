@@ -135,6 +135,7 @@ class Study:
         self.path = r.path
         self.stream = r.files.enter_context((r.path / "instruments.jsonl").open("w"))
         self.events = []
+        self.camera_frames = 0
         self.video = s.config["record_video"]
         if self.video:
             (r.path / "video").mkdir(exist_ok=True)
@@ -157,9 +158,9 @@ class Study:
             if self.video and s.flying[i] and s.trackers[i].frame is not None:
                 import cv2
 
-                cv2.imwrite(
+                self.camera_frames += int(cv2.imwrite(
                     str(self.path / "video" / f"{index}-{i}.jpg"), s.trackers[i].frame
-                )
+                ))
         if s.flying.sum() >= 2:
             pos = s.xyz[s.flying]
             i, j = np.triu_indices(len(pos), 1)
@@ -205,6 +206,7 @@ class Study:
             or getattr(s, "incomplete", False)
         )
         return dict(
+            camera_frames=self.camera_frames,
             success=bool(
                 self.aloft
                 and not failed

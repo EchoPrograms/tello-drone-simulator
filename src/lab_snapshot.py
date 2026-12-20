@@ -21,7 +21,7 @@ def groups(s):
         "sim",
         s,
         (
-            "ticks fractional_ticks external_control mat pad_enabled pad_since mapped target speed flying yaw_goal power phase limit cycle_length entry_rounds rounds commanded closest fall_until waiting_since leader single single_index central count landing fix_time notice"
+            "ticks fractional_ticks tumble_time stick_xy stick_limit stick_until external_control mat pad_enabled pad_since mapped target speed flying yaw_goal power phase limit cycle_length entry_rounds rounds commanded closest fall_until waiting_since leader single single_index central count landing fix_time notice"
         ).split(),
     )
     for name, obj, omit in [
@@ -46,7 +46,7 @@ def groups(s):
                 "jobs",
             },
         ),
-        ("damage", s.damage, {"rotor", "rails", "relevant"}),
+        ("damage", s.damage, {"rotor", "hubs", "rails", "members", "relevant", "structural", "always", "pyramidal"}),
         ("radio", s.radio, {"transport"}),
         ("network", s.net, {"sim", "rng", "lab"}),
         (
@@ -116,6 +116,8 @@ def save_state(s, path):
     mj.mj_getState(s.model, s.data, x, spec)
     rec = dict(
         version=2,
+        fragments=list(s.fragments),
+        fragment_frame="com",
         state=encode(x),
         profile=s.config,
         mode=s.position_mode,
@@ -140,6 +142,9 @@ def restore(s, path):
         raise ValueError(
             "Load the original profile, catalog and positioning mode first"
         )
+    if tuple(r.get("fragments", ())) != s.fragments:
+        from tello_fracture import rebuild
+        rebuild(s, r.get("fragments", ()))
     requests = {}
     updates = []
     for name, obj, keys in groups(s):
@@ -154,11 +159,15 @@ def restore(s, path):
                     if key == "pad_enabled"
                     else np.zeros(5)
                 )
+            elif name == "sim" and key in ("stick_xy", "stick_limit", "stick_until", "tumble_time") and key not in r[name]:
+                value = np.zeros_like(getattr(s, key))
             elif (name, key) == ("sim", "external_control") and key not in r[name]:
                 value = False
             elif (name, key) == ("sim", "fractional_ticks") and key not in r[name]:
                 value = 0.0
             elif (name, key) == ("air", "current") and key not in r[name]:
+                value = np.zeros(5)
+            elif (name, key) == ("damage", "settled") and key not in r[name]:
                 value = np.zeros(5)
             elif (name, key) == ("damage", "contacts_now") and key not in r[name]:
                 value = set()
@@ -187,6 +196,13 @@ def restore(s, path):
     s.sdk_replies = []
     s.hw.jobs = [None] * 5
     mj.mj_setState(s.model, s.data, x, spec)
+    if s.fragments and "fragment_frame" not in r:
+        from tello_fracture import migrate
+        migrate(s.model, s.fragments, s.data.qpos, s.data.qvel)
+        # The cached acceleration and body origins use the previous frame.
+        s.data.qacc_warmstart[-6*len(s.fragments):] = 0
+        mj.mj_forward(s.model, s.data)
+        return
     mj.mj_forward(s.model, s.data)
     for obj, key, value in updates:
         if obj is s.data:

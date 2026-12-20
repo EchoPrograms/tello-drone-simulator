@@ -249,7 +249,7 @@ class Link:
         if name == "takeoff":
             if s.flying[i]:
                 return self.reply(req, "error airborne")
-            if s.air.charge[i] <= RESERVE or s.damage.damaged[i]:
+            if s.air.charge[i] <= RESERVE:
                 return self.reply(req, "error unavailable")
             s.radio.reason[i] = ""
             s.air.launch_z[i] = s.air.position[i, 2]
@@ -314,8 +314,13 @@ class Link:
             self.pending_ping[i] = False
             if s.flying[i] and s.radio.receive(i, self.now, kind):
                 self.log(i, "keepalive")
+        elif kind == "race" and s.flying[i]:
+            from tello_collision import RACE, steer
+            if s.phase == RACE and s.radio.receive(i, self.now, kind):
+                steer(s, i, data)
         elif kind == "sticks" and s.flying[i] and s.radio.receive(i, self.now, kind):
-            s.viewer.pilot.apply(i, *data)
+            if getattr(s.viewer, "manual", False):
+                s.viewer.pilot.apply(i, *data)
 
     def turn(self, req):
         # The companion movement CSV has two 90 degree turns, sampled at 2 Hz.

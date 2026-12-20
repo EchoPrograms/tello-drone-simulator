@@ -43,7 +43,7 @@ for os in "${targets[@]}"; do
   rm -rf "$dest/src" "$dest/assets"
   mkdir -p "$dest"/{src,assets,docs/media}
   cp docs/media/* "$dest/docs/media/"
-  cp src/*.py "$dest/src/"
+  cp src/*.py src/checkmark.svg "$dest/src/"
   # Compile against each target's own CPython and NumPy headers.
   # Keep strict operation ordering for comparisons with the NumPy path.
   flags=(-std=c11 -O3 -shared -ffp-contract=off -fno-math-errno -fno-trapping-math)

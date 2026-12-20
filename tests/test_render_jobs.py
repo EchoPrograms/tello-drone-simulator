@@ -181,8 +181,8 @@ class WorkerChecks(TestCase):
         ui = SimpleNamespace(renderer=SimpleNamespace(c=cfg), in_placement=False,
                              prefs={"light_background": False}, hist=[], engine=SimpleNamespace(index=0))
         _, project = Lab.map(ui, f, set())
-        self.assertEqual(project((-6, 3)), (30, 45))
-        self.assertEqual(project((6, -3)), (930, 495))
+        self.assertEqual(project((-7, 5)), (151, 35))
+        self.assertEqual(project((7, -5)), (809, 505))
         ui.in_placement = True
         _, project = Lab.map(ui, f, set())
         self.assertEqual(project((1, 1)), (630, 120))

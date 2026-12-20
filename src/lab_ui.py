@@ -29,6 +29,7 @@ from tello_debug import render_frame
 from lab_engine import Engine
 from lab_pacing import FramePacer
 from lab_playback import Playback
+from lab_recordings import Library, clock as clip_clock
 from tello_paths import RUNS, ROOT, repository
 import tello_settings as layout
 from tello_launch import preset, MODES
@@ -177,7 +178,7 @@ class Lab(W.QMainWindow):
         self.prefs = (
             json.loads(self.ui_path.read_text()) if self.ui_path.exists() else {}
         )
-        self.scripts = layout.load(names)
+        self.scripts = layout.lab_routines(layout.load(names))
         self.src = study.revision()
         theme(self.prefs.get("light", False))
         self.status = title("Initializing")
@@ -190,10 +191,9 @@ class Lab(W.QMainWindow):
         self.stats.setContentsMargins(10,0,4,0)
         self.speed = combo(["0.25", "0.5", "1", "2", "4"], 1)
         self.speed.currentTextChanged.connect(lambda v: setattr(e, "speed", float(v)))
-        self.record = W.QCheckBox("Record flights")
-        self.record.setToolTip("Applies when the next routine starts")
-        self.record.setChecked(e.record)
-        self.record.toggled.connect(lambda v: setattr(e, "record", v))
+        self.record = button("Record", lambda: e.post("record"))
+        self.record.setToolTip("Start or finish a clip without interrupting the simulation")
+        self.saved_until = 0
         self.runbtn = button("Run", self.launch)
         transport_icon(self.runbtn,"play")
         self.stopbtn = button("Land", lambda: e.post("land"))
@@ -267,6 +267,12 @@ class Lab(W.QMainWindow):
 
         self.which = combo([])
         self.which.currentIndexChanged.connect(self.select_aircraft)
+        self.flight_speed = combo(["0.5", "1", "1.5", "2", "3", "4", "5", "6", "7", "8"], "1.5")
+        self.flight_speed.setAccessibleName("Manual flight speed in metres per second")
+        self.flight_speed.setToolTip("Horizontal speed request at full stick. Higher settings allow steeper banks.")
+        self.flight_speed.setCurrentText(str(self.prefs.get("manual_speed", "1.5")))
+        e.manual_speed = float(self.flight_speed.currentText())
+        self.flight_speed.currentTextChanged.connect(self.set_flight_speed)
         self.inspect = Readings(["Signal", "Reading"], 10)
         self.inspect.horizontalHeader().hide()
         self.inspect.setFixedHeight(224)
@@ -282,6 +288,7 @@ class Lab(W.QMainWindow):
         self.right = column(
             self.hint(title("Aircraft"), "Next drone"),
             self.which,
+            row("Manual speed", self.flight_speed, "m/s"),
             self.inspect,
             row(self.linkbtn, self.cutbtn),
             self.hint(title("Camera"), "Camera mode"),
@@ -369,21 +376,30 @@ class Lab(W.QMainWindow):
         self.timeline = W.QSlider(Q.Qt.Horizontal)
         self.timeline.valueChanged.connect(self.seek)
         self.markers = combo([])
-        self.markers.activated.connect(
-            lambda i: self.timeline.setValue(self.markers.itemData(i))
+        self.markers.setFixedWidth(188)
+        self.markers.activated.connect(self.go_to_event)
+        self.play_button = button("Play", self.toggle)
+        self.reverse = W.QPushButton("Reverse")
+        self.reverse.setCheckable(True)
+        self.reverse.toggled.connect(self.change_direction)
+        self.play_speed = combo(["0.25", "0.5", "1", "2", "4"], 1)
+        self.play_speed.setAccessibleName("Playback speed")
+        self.elapsed = W.QLabel()
+        self.elapsed.setFont(mono())
+        self.elapsed.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
+        self.timeline.setMinimumWidth(100)
+        self.timeline.sliderPressed.connect(lambda: self.play(0))
+        self.playbar = toolbar(
+            button("Back to live", self.live), None,
+            button("Previous frame", lambda: self.jump(-1)),
+            self.play_button, button("Next frame", lambda: self.jump(1)),
+            self.reverse, "Speed", self.play_speed, None,
+            self.timeline, self.elapsed, self.markers,
         )
-        self.playbar = row(
-            self.hint(button("Open", self.open), "Open recording"),
-            button("<<", lambda: self.play(-1)),
-            button("<", lambda: self.jump(-1)),
-            self.timeline,
-            button(">", lambda: self.jump(1)),
-            button(">>", lambda: self.play(1)),
-            self.markers,
-            button("Live", self.live),
-        )
-        self.export_btn = button("Export replay to MP4", self.export)
-        self.tabs.addTab(column(self.playbar, self.export_btn), "Review")
+        self.playbar.layout().setStretchFactor(self.timeline, 1)
+        self.playbar.hide()
+        self.library = Library(self)
+        self.tabs.addTab(self.library, "Recordings")
         self.split = W.QSplitter(Q.Qt.Vertical)
         self.split.addWidget(up)
         self.split.addWidget(self.tabs)
@@ -425,22 +441,17 @@ class Lab(W.QMainWindow):
         divider = W.QFrame()
         divider.setObjectName("toolDivider")
         divider.setFixedHeight(1)
+        self.live_bar = toolbar(
+            self.status, None, self.hint(self.runbtn, "Run"), self.pause,
+            self.hint(self.stopbtn, "Land"),
+            self.hint(transport_icon(button("Reset", self.reset),"reset"), "Reset"),
+            None, "Speed", self.speed, None, self.record,
+            button("Recordings", lambda: self.tabs.setCurrentIndex(7)), self.stats,
+        )
         self.setCentralWidget(
             column(
-                toolbar(
-                    self.status,
-                    None,
-                    self.hint(self.runbtn, "Run"),
-                    self.pause,
-                    self.hint(self.stopbtn, "Land"),
-                    self.hint(transport_icon(button("Reset", self.reset),"reset"), "Reset"),
-                    None,
-                    "Speed",
-                    self.speed,
-                    None,
-                    self.hint(self.record, "Record flights"),
-                    self.stats,
-                ),
+                self.live_bar,
+                self.playbar,
                 divider,
                 self.split,
                 self.note,
@@ -479,7 +490,9 @@ class Lab(W.QMainWindow):
 
     def remember_height(self, *_):
         tab = self.tabs.currentIndex()
-        if tab not in (2, 7):
+        if tab == 7:
+            self.prefs["library_height"] = self.split.sizes()[1]
+        elif tab != 2:
             self.prefs["graph_height" if tab == 1 else "bottom"] = self.split.sizes()[1]
 
     def tab_changed(self, i):
@@ -487,8 +500,10 @@ class Lab(W.QMainWindow):
         bottom = (
             round(0.52 * h)
             if i == 2
-            else (self.prefs.get("bottom", 174) if i != 7 else 105)
+            else (self.prefs.get("bottom", 174) if i != 7 else self.prefs.get("library_height", 230))
         )
+        if i == 7:
+            self.library.refresh()
         if i == 1:
             bottom = self.prefs.get("graph_height", max(210, round(0.26 * h)))
         self.split.setSizes([max(250, h - bottom), bottom])
@@ -516,10 +531,27 @@ class Lab(W.QMainWindow):
         key = self.actions[action].shortcut().toString(G.QKeySequence.NativeText)
         return f"{label} ({key})" if key else label
 
+    def crash_label(self):
+        for i, item in enumerate(self.scripts["scripts"]):
+            if item["file"] == layout.DEMO:
+                row = self.routines.item(i)
+                row.setText(self.shortcut_label("Collision demo", item["label"]))
+                row.setToolTip("Five drones fly to random mat points at full speed until stopped.")
+
+    def crash_test(self):
+        for i, item in enumerate(self.scripts["scripts"]):
+            if item["file"] == layout.DEMO:
+                self.routines.setCurrentRow(i)
+                self.launch()
+                return
+        self.start(preset("collision-demo"))
+
     def refresh_shortcuts(self):
+        self.crash_label()
         for widget, action, label in self.shortcut_widgets:
             widget.setText(self.shortcut_label(action, label))
         for widget, key, names in (
+            (self.play_button,"Pause",("Play","Pause")),
             (self.pause,"Pause",("Pause","Resume")),
             (self.lift,"Lift or land",("Take off","Land drone")),
             (self.linkbtn,"Toggle link",("Disconnect","Reconnect")),
@@ -573,15 +605,15 @@ class Lab(W.QMainWindow):
                         (self.net.currentIndex() + 1) % self.net.count()
                     ),
                 ),
-                ("Record flights", "F9", self.record.toggle),
-                ("Review latest", "F10", lambda: self.open(e.latest)),
+                ("Record flights", "F9", lambda: e.post("record")),
+                ("Review latest", "F10", lambda: self.open(self.library.newest)),
                 ("Run", "Return", self.launch),
                 ("Pause", "Space", self.toggle),
                 ("Land", "L", lambda: e.post("land")),
                 ("Reset", "R", self.reset),
                 ("Manual", "M", self.manual),
                 ("Lift or land", "T", lambda: e.post("toggle", e.index)),
-                ("Collision demo", "K", lambda: self.start(preset("collision-demo"))),
+                ("Collision demo", "K", self.crash_test),
                 ("Toggle leader monitor", "F6", lambda: e.post("monitor")),
             ],
             "Environment": [
@@ -637,7 +669,7 @@ class Lab(W.QMainWindow):
                 act = menu.addAction(text)
                 act.setShortcut(self.prefs.get("keys", {}).get(text, key))
                 act.triggered.connect(lambda checked=False, fn=fn: fn())
-                if text in ("Manual", "Lift or land", "Next drone", "Pause", "Placement"):
+                if text in ("Manual", "Lift or land", "Next drone", "Pause", "Placement", "Record flights", "Review latest"):
                     act.setAutoRepeat(False)
                 self.actions[text] = act
             if name == "View":
@@ -700,7 +732,7 @@ class Lab(W.QMainWindow):
 
     def toggle(self):
         if self.review:
-            self.rate = 0 if self.rate else 1
+            self.play(0 if self.rate else -1 if self.reverse.isChecked() else 1)
         else:
             self.clear_controls()
             self.engine.post("pause")
@@ -748,12 +780,14 @@ class Lab(W.QMainWindow):
 
     def layout_update(self, data, index=-1):
         try:
+            layout.lab_routines(data)
             layout.save(layout.CONFIG, data)
         except (ValueError, OSError) as ex:
             return error(ex)
         self.routines.clear()
         self.scripts = data
         self.routines.addItems([item["label"] for item in data["scripts"]])
+        self.crash_label()
         self.mode.setCurrentText(data["control"])
         self.routines.setCurrentRow(index)
 
@@ -807,6 +841,7 @@ class Lab(W.QMainWindow):
                 return error(ex)
             self.scripts = data
             self.routines.addItem(item["label"])
+            self.crash_label()
 
     def remove(self):
         i = self.routines.currentRow()
@@ -821,6 +856,8 @@ class Lab(W.QMainWindow):
             return
         config.validate(c)
         self.c = c
+        with Q.QSignalBlocker(self.library.video):
+            self.library.video.setChecked(c["record_video"])
         config.save(config.CONFIG, c)
         self.wind.setCurrentText(c["airflow"])
         self.net.setCurrentText(c["network"])
@@ -871,8 +908,8 @@ class Lab(W.QMainWindow):
         self.mode3.setCurrentIndex(0)
         if self.renderer:
             cam = self.renderer.cam
-            if self.renderer.c.get("room") == "Furnished apartment":
-                cam.azimuth, cam.elevation, cam.distance = 90, -64, 11.5
+            if self.c.get("room") == "Furnished apartment":
+                cam.azimuth, cam.elevation, cam.distance = 90, -69, 15.5
                 cam.lookat[:] = [0, 0, .35]
                 return
             cam.lookat[:] = [0, 0, 0.23]
@@ -949,6 +986,22 @@ class Lab(W.QMainWindow):
     def select_aircraft(self, index):
         self.keys.clear()
         self.engine.pilot_input = (max(0, index), (0., 0., 0., 0.))
+
+    @staticmethod
+    def aircraft_state(f, index):
+        lost = [p for p in f.fragments if p%20//4 == index]
+        if any(p >= 20 for p in lost):
+            return "Arm broken"
+        if f.damage[index]:
+            return "Motor jam"
+        if lost:
+            return "Guard broken"
+        return f.reason[index] or ("Flying" if f.flying[index] else "Ground")
+
+    def set_flight_speed(self, text):
+        self.engine.manual_speed = float(text)
+        self.prefs["manual_speed"] = text
+        self.viewport.setFocus()
 
     def clear_controls(self):
         self.keys.clear()
@@ -1043,6 +1096,9 @@ class Lab(W.QMainWindow):
             return np.clip(xy, -3000, 3000).astype(np.int32), np.ones(xy.shape[:-1], bool)
 
         project.batch = batch
+        for a,b,u,v in self.renderer.c.get("footprint", []):
+            cv.rectangle(img, project((a,b)), project((u,v)),
+                         (239,241,242) if light else (34,45,55), -1)
         cv.rectangle(img, project((-1.5, 1.5)), project((1.5, -1.5)), (26, 49, 62), -1)
         for j in range(7):
             z = (j - 3) * .5
@@ -1071,7 +1127,7 @@ class Lab(W.QMainWindow):
             if self.review:
                 # Front views in playback are re-rendered from recorded poses.
                 if self.renderer.video is None:
-                    self.renderer.video = view.mj.Renderer(f.model, 180, 320)
+                    self.renderer.video = self.renderer.camera(180, 320)
                 self.renderer.video.update_scene(
                     self.renderer.data,
                     f"front{i + 1}",
@@ -1159,8 +1215,8 @@ class Lab(W.QMainWindow):
             img, self.project = r.preview_frame(f,self.hist,flags,i)
         if (
             self.project
-            and r.c.get("room") != "Furnished apartment"
             and img.shape[1] == 960
+            and (self.in_placement or r.c.get("room") != "Furnished apartment")
             and self.viewport.width() / max(1, self.viewport.height()) < 1.38
         ):
             offset = 142 if self.top else 98
@@ -1185,15 +1241,26 @@ class Lab(W.QMainWindow):
         e = self.engine
         now = time.monotonic()
         if self.review:
-            if self.rate and now - self.last >= 0.1 / e.speed:
-                self.jump(self.rate)
+            if self.rate:
+                position = self.playhead + (now - self.last) * self.rate * float(self.play_speed.currentText())
                 self.last = now
+                self.playhead = min(self.review.duration, max(0., position))
+                self.show_frame(self.review.frame_at(self.playhead))
+                if position <= 0 or position >= self.review.duration:
+                    self.play(0)
             f = self.review_frame
         else:
             f = e.frame
         if f is None:
             self.note.setText(e.status)
             return
+        if (self.renderer is not None and self.renderer.model is not f.model
+                and self.renderer.assets is f.asset_set
+                and hasattr(self.renderer.renderer, "_model")):
+            # Keep displaying the previous image while either GL lane is busy.
+            if self.views_worker.pending:
+                return
+            self.renderer.rebind(f.model)
         if (
             self.renderer is None
             or self.renderer.model is not f.model
@@ -1205,16 +1272,15 @@ class Lab(W.QMainWindow):
             prior = self.renderer.cam if self.renderer else None
             self.camera_views.clear()
             self.renderer = view.Render(
-                f.model, self.review.config if self.review else self.c
+                f.model, self.review.config if self.review else self.c, f.asset_set
             )
-            room = self.renderer.c.get("room")
             if prior is not None:
                 self.renderer.cam = prior
-            if not self.review and room != getattr(self, "previous_room", None) and (
-                room == "Furnished apartment" or getattr(self, "previous_room", None) == "Furnished apartment"
+            if not self.review and self.c.get("room") == "Furnished apartment" and (
+                prior is None or getattr(self, "previous_room", None) != self.c["room"]
             ):
                 self.home()
-            self.previous_room = room
+            self.previous_room = self.renderer.c.get("room")
             if not self.review:
                 self.hist.clear()
             self.history_time = -1
@@ -1233,7 +1299,10 @@ class Lab(W.QMainWindow):
         r = self.renderer
         r.light_background = self.prefs["light_background"]
         if not self.review and f.t - self.history_time >= 0.095:
-            self.hist.append(f)
+            # A trail needs poses and telemetry, never an old 90 MB model.
+            sample = copy.copy(f)
+            sample.model = None
+            self.hist.append(sample)
             self.history_time = f.t
         if e.manual or self.keys:
             self.controls()
@@ -1264,6 +1333,19 @@ class Lab(W.QMainWindow):
         self.last_ui = now
         if self.right.isVisible():
             self.camera.show_rgb(self.camera_frame(f, i, self.camtype.currentText()))
+        rec = e.recording
+        if e.latest != self.library.latest:
+            self.library.refresh()
+            self.saved_until = now + 4
+        allow = self.library.sync()
+        self.actions["Open recording"].setEnabled(allow)
+        self.actions["Review latest"].setEnabled(allow and bool(self.library.newest))
+        label = "Stop and save" if rec else "Record"
+        self.record.setText(self.shortcut_label("Record flights", label))
+        self.actions["Record flights"].setText(label)
+        self.actions["Pause"].setText(("Pause" if self.rate else "Play") if self.review else ("Resume" if e.paused else "Pause"))
+        if self.review:
+            self.play_button.setText(self.shortcut_label("Pause", "Pause" if self.rate else "Play"))
         paused = not self.rate if self.review else e.paused
         icon = "play" if paused else "pause"
         if self.pause.property("transport") != icon:
@@ -1275,7 +1357,7 @@ class Lab(W.QMainWindow):
             else "Paused"
             if e.paused
             else "Recording"
-            if e.active and e.sim.recorder
+            if rec
             else "Flying"
             if f.flying.any()
             else "Running"
@@ -1290,6 +1372,7 @@ class Lab(W.QMainWindow):
             "Radio profile",
             "Change mat",
             "Record flights",
+            "Reset",
             "Position mode",
             "Collision demo",
             "Manual",
@@ -1301,27 +1384,21 @@ class Lab(W.QMainWindow):
         self.actions["Restore flight state"].setEnabled(
             not self.review and not e.active and (RUNS / "snapshot.json").exists()
         )
-        self.actions["Review latest"].setEnabled(not e.active and bool(e.latest))
         selected = self.routines.currentRow()
         self.actions["Edit arguments"].setEnabled(selected >= 0)
         self.actions["Move up"].setEnabled(selected > 0)
         self.actions["Move down"].setEnabled(0 <= selected < self.routines.count() - 1)
         self.actions["Run"].setEnabled(
-            not self.review and self.routines.currentRow() >= 0
+            not self.review and not self.library.table.hasFocus() and self.routines.currentRow() >= 0
         )
-        self.actions["Pause"].setEnabled(bool(e.active or self.review))
+        self.actions["Pause"].setEnabled(bool(e.active or self.review or e.paused))
         self.actions["Land"].setEnabled(e.active and not self.review)
         self.actions["Lift or land"].setEnabled(e.manual and not self.in_placement)
         self.actions["Export ROS 2 bag"].setEnabled(bool(self.review))
         self.actions["Validate with held-out CSV"].setEnabled(bool(self.review))
-        self.export_btn.setEnabled(bool(self.review))
-        for w in self.playbar.findChildren(W.QPushButton):
-            if w.text() != "Open":
-                w.setEnabled(bool(self.review))
-        self.timeline.setEnabled(bool(self.review))
         self.runbtn.setEnabled(not self.review and self.routines.currentRow() >= 0)
         self.stopbtn.setEnabled(not self.review and e.active)
-        self.pause.setEnabled(bool(self.review or e.active))
+        self.pause.setEnabled(bool(self.review or e.active or e.paused))
         self.lift.setEnabled(bool(e.manual and not self.review and not self.in_placement))
         self.lift.setText(
             self.shortcut_label("Lift or land", "Land drone" if f.flying[i] else "Take off")
@@ -1357,7 +1434,9 @@ class Lab(W.QMainWindow):
             + "  "
             + self.src["commit"][:9]
             + ("    /    Source changed" if getattr(self, "changed", False) else "")
-            + ("    /    Recording" if e.active and e.sim.recorder else "")
+            + ("    /    " + e.record_error if e.record_error
+               else "    /    Recording " + clip_clock(f.t - rec.start) if rec
+               else "    /    Saved to Recordings" if now < self.saved_until and not self.review else "")
         )
         m = f.metrics[i]
         err = f"{100 * m[6]:.1f} cm" if f.mapped[i] else "Unknown"
@@ -1370,7 +1449,7 @@ class Lab(W.QMainWindow):
             ("Error", err),
             ("Radio", f"{f.rssi[i]:.0f} dBm   {m[14]:.0f} ms"),
             ("Closest", f"{m[17] * 100:.1f} cm"),
-            ("State", f.reason[i] or ("Flying" if f.flying[i] else "Ground")),
+            ("State", self.aircraft_state(f,i)),
         ]
         data[0] = ("Charge", f"{f.battery[i]:.1%}")
         data[6] = ("Signal", f"{f.rssi[i]:.0f} dBm" if f.links[i] else "Offline")
@@ -1381,9 +1460,7 @@ class Lab(W.QMainWindow):
         if tab == 0:
             for j in range(5):
                 metrics = f.metrics[j]
-                state = f.reason[j] or (
-                    "Damaged" if f.damage[j] else "Flying" if f.flying[j] else "Ground"
-                )
+                state = self.aircraft_state(f,j)
                 self.fleet.update_row(
                     j,
                     [
@@ -1450,59 +1527,108 @@ class Lab(W.QMainWindow):
                 bar.setValue(bar.maximum() if tab == 5 and at_end else value)
 
     def live(self):
-        self.review = None
+        self.review = self.review_frame = None
         self.rate = 0
         self.other = None
         self.markers.clear()
+        self.playbar.hide()
+        self.live_bar.show()
+        self.viewport.setFocus()
         if self.mode3.currentText() == "Compare":
             self.home()
 
     def open(self, path=None):
-        if self.engine.active:
-            return error("Land before opening replay.")
-        path = path or W.QFileDialog.getExistingDirectory(self, "Recording", str(RUNS))
+        if self.engine.active or self.engine.recording or self.engine.saving:
+            return error("Finish recording and end the flight before opening replay.")
+        self.play(0)
+        path = path or W.QFileDialog.getExistingDirectory(self, "Open recording folder", str(RUNS))
         if not path:
             return
-        self.review = Playback(path)
-        self.rate = 0
-        self.step = 0
-        self.tabs.setCurrentIndex(7)
-        self.timeline.setRange(0, self.review.n - 1)
+        try:
+            replay = Playback(path)
+            replay.get(0)
+        except Exception as exc:
+            return error(f"Cannot open recording in {path}\n{exc}")
+        self.clear_controls()
+        self.review = replay
+        self.reverse.setChecked(False)
+        self.live_bar.hide()
+        self.playbar.show()
+        if self.tabs.currentIndex() == 7:
+            self.library.refresh()
+        else:
+            self.tabs.setCurrentIndex(7)
+        with Q.QSignalBlocker(self.timeline):
+            self.timeline.setRange(0, replay.n - 1)
+        self.step = -1
         self.seek(0)
-        self.timeline.setValue(0)
         self.markers.clear()
-        for t, i, k, evt, cmd, detail in self.review.events:
-            if evt in ("received", "ack", "auto-land", "timeout", "M12 acquired"):
+        self.markers.addItem("Jump to event…")
+        for t, i, k, evt, cmd, detail in replay.events:
+            if evt in ("received", "ack", "auto-land", "timeout", "M12 acquired", "aircraft contact", "fracture"):
                 self.markers.addItem(
-                    f"{t}s   #{i} {evt} {cmd}",
-                    int(np.searchsorted(self.review.times, float(t))),
+                    f"{clip_clock(float(t) - replay.times[0])}   #{i} {evt} {cmd}",
+                    min(replay.n - 1, int(np.searchsorted(replay.times, float(t)))),
                 )
+        self.markers.setEnabled(self.markers.count() > 1)
+        self.last_ui = 0
+        self.viewport.setFocus()
 
-    def seek(self, j):
-        if self.review:
+    def go_to_event(self, index):
+        if index:
+            self.seek(self.markers.itemData(index))
+            self.markers.setCurrentIndex(0)
+
+    def show_frame(self, j):
+        if j != self.step:
             self.step = j
             self.review_frame = self.review.get(j)
             self.hist = deque(self.review.history(j), maxlen=150)
+            with Q.QSignalBlocker(self.timeline):
+                self.timeline.setValue(j)
+        self.elapsed.setText(f"  {clip_clock(self.playhead)} / {clip_clock(self.review.duration)}  ")
+
+    def seek(self, j):
+        if self.review:
+            self.play(0)
+            self.playhead = float(self.review.times[j] - self.review.times[0])
+            self.show_frame(j)
+
+    def change_direction(self, reverse):
+        if self.rate:
+            self.play(-1 if reverse else 1)
 
     def play(self, rate):
         if self.review:
+            if rate > 0 and self.step == self.review.n - 1:
+                self.seek(0)
+            elif rate < 0 and self.step == 0:
+                self.seek(self.review.n - 1)
+            self.last = time.monotonic()
             self.rate = rate
 
     def jump(self, n):
         if self.review:
-            if not 0 <= self.step + n < self.review.n:
-                self.rate = 0
-            self.timeline.setValue(self.step + n)
+            self.seek(max(0, min(self.review.n - 1, self.step + n)))
 
     def export(self):
         if self.review:
+            self.play(0)
+            path, _ = W.QFileDialog.getSaveFileName(
+                self, "Export replay", str(self.review.path / "review.mp4"), "MP4 video (*.mp4)"
+            )
+            if not path:
+                return
+            if not path.lower().endswith(".mp4"):
+                path += ".mp4"
             self.views_worker.drain()
-            self.review.export(
-                self.renderer, {k for k, v in self.flags.items() if v.isChecked()}
-            )
-            W.QMessageBox.information(
-                self, "MP4 saved", str(self.review.path / "review.mp4")
-            )
+            try:
+                self.review.export(
+                    self.renderer, {k for k, v in self.flags.items() if v.isChecked()}, path
+                )
+            except Exception as exc:
+                return error(exc)
+            W.QMessageBox.information(self, "MP4 saved", path)
 
     def compare(self):
         path = W.QFileDialog.getExistingDirectory(self, "Reference flight", str(RUNS))
@@ -1742,7 +1868,7 @@ class Lab(W.QMainWindow):
             ),
             ("Choose error_m or voltage. Check the aircraft to overlay.", 1),
             ("Select an aircraft to inspect received commands and replies.", 3),
-            ("Enable REC before running, then land and use Open to scrub.", 7),
+            ("Press Record to start a clip and Stop and save to finish. Double-click a saved recording after landing.", 7),
         ]
         msg, tab = steps[self.tip]
         self.tip = (self.tip + 1) % len(steps)

@@ -94,12 +94,13 @@ class Pilot:
             self.notice = "Keep 40 cm apart"
             return
         self.notice = ""
-        pose = sim.data.qpos.reshape(5,7)[index]
+        pose = sim.data.qpos[:35].reshape(5,7)[index]
         pose[:2] = point
         pose[2] = max(.2,pose[2]) if sim.flying[index] else .022
         pose[3:] = [math.cos(yaw/2),0,0,math.sin(yaw/2)]
+        sim.stick_limit[index] = 0
         sim.rates[index] = 0
-        sim.data.qacc_warmstart.reshape(5,6)[index] = 0
+        sim.data.qacc_warmstart[:30].reshape(5,6)[index] = 0
         mj.mj_forward(sim.model,sim.data)
         sim.initialize_pose(index)
 
@@ -113,9 +114,6 @@ class Pilot:
             self.notice="Battery reserve / reset with R"
             return
         self.notice=""
-        if sim.damage.damaged[index]:
-            self.notice="Rotor damage / reset with R"
-            return
         if self.edit:
             self.mode(False)
         self.window.paused = False
@@ -141,7 +139,7 @@ class Pilot:
         climb = pressed(glfw.KEY_UP)-pressed(glfw.KEY_DOWN)
         sim.net.send(index,"sticks",(forward,left,climb,turn))
 
-    def apply(self,index,forward,left,climb,turn):
+    def apply(self,index,forward,left,climb,turn,speed=1.5):
         sim=self.sim
         sim.yaw_goal[index] += turn*.027
         heading=sim.air.yaw[index]
@@ -149,11 +147,13 @@ class Pilot:
         direction = np.array([cosine*forward-sine*left,sine*forward+cosine*left])
         target = sim.target[index]
         if forward or left:
-            target[:2] += .014*direction/max(1,np.linalg.norm(direction))
-            target[:2] = np.clip(target[:2],sim.air.position[index,:2]-.25,sim.air.position[index,:2]+.25)
-            target[:2] = np.clip(target[:2],-1.35,1.35)
+            sim.stick_xy[index] = direction * speed / max(1, np.linalg.norm(direction))
+            sim.stick_limit[index] = min(5.7, .8 + 1.1*speed)
+            sim.stick_until[index] = sim.data.time + .15
+        else:
+            sim.stick_until[index] = 0.
         if climb:
-            target[2] = np.clip(target[2]+.01*climb,.2,1.3)
+            target[2] = np.clip(target[2]+.02*climb,.12,10.)
 
     def fly(self):
         def pressed(key):

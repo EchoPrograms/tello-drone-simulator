@@ -233,6 +233,10 @@ class Hardware:
         )
         if hasattr(s.damage, "guard_load"):
             self.guard[:] = np.maximum(self.guard, s.damage.guard_load)
+        # A departed guard cannot rub the rotor or obstruct its flow.
+        for part in s.fragments:
+            if part < 20:
+                self.guard.flat[part] = 0.
         # Relative airspeed in fuselage coordinates.
         local = np.einsum("nji,nj->ni", R, a.local_wind - s.rates[:, :3])
         body = -0.00006 * s.rates[:, 3:] * abs(s.rates[:, 3:])
@@ -292,59 +296,6 @@ class Hardware:
         ).astype("f")
         img *= vignette
 
-        # Sun-cast moving shadows and top faces projected onto the image plane.
-        def project(points):
-            q = (np.array(points) - s.data.cam_xpos[s.down_ids[i]]) @ cam
-            if np.any(q[:, 2] >= -0.012):
-                return None
-            return np.clip(
-                q[:, :2] * [1, -1] * s.camera.K[0, 0] / -q[:, 2:] + [160, 120],
-                -4000,
-                4000,
-            ).astype(np.int32)
-
-        for p in s.xyz:
-            pt = project([[p[0] - 0.32 * p[2], p[1] - 0.14 * p[2], 0.0]])
-            if pt is not None:
-                cv.ellipse(
-                    img,
-                    tuple(pt[0]),
-                    (max(1, int(0.08 * f)), max(1, int(0.05 * f))),
-                    0,
-                    0,
-                    360,
-                    40.0,
-                    -1,
-                )
-        for k, p, b in self.world:
-            if k in ("Light", "Window"):
-                pt = project([[p[0], p[1], 0]])
-                if pt is not None:
-                    cv.circle(img, tuple(pt[0]), max(2, int(0.14 * f)), 185.0, -1)
-                continue
-            if k in ("Wall", "Ceiling"):
-                continue
-            poly = project(
-                [p + b * [dx, dy, 1] for dx, dy in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
-            )
-            if poly is not None:
-                if k == "Mat":
-                    src = s.camera.lit["Original"]
-                    H = cv.getPerspectiveTransform(
-                        np.float32(
-                            [[0, 0], [len(src), 0], [len(src), len(src)], [0, len(src)]]
-                        ),
-                        poly.astype("f"),
-                    )
-                    cv.warpPerspective(
-                        src.astype("f"),
-                        H,
-                        (320, 240),
-                        dst=img,
-                        borderMode=cv.BORDER_TRANSPARENT,
-                    )
-                else:
-                    cv.fillConvexPoly(img, poly, 75.0)
         if c["dirt"]:
             img *= 1 - c["dirt"] * np.exp(-((x - 68) ** 2 + (y + 44) ** 2) / 1300)
             cv.rectangle(
@@ -387,6 +338,8 @@ class Hardware:
             tr, fix, flow, ms = (self.jobs[i] or self.analyze(i)).result()
             self.ms[i] += ms
             self.pending[i] = self.jobs[i] = None
+            # A docking handoff can change the flow surface during frame processing.
+            tr.flow_surface = s.trackers[i].flow_surface
             s.trackers[i] = tr
             if not s.pad_enabled[i] or stamp < s.pad_since[i]:
                 fix = None
@@ -432,7 +385,7 @@ class Hardware:
         # finish before the next delay/drop draw, snapshot or physics tick.
         sensor = POOL.submit(s.camera.rng.standard_normal, (240, 320), dtype=np.float32)
         noise = POOL.submit(self.vision_rng.standard_normal, (240, 320), dtype=np.float32)
-        frame, dt = s.camera.capture(i, s.mat, s.shades, sensor)
+        frame, dt = s.camera.capture(i, s.down_frame(i), sensor)
         frame = self.image(i, frame, dt, noise)
         self.ms[i] = (time.perf_counter() - start) * 1000
         delay = self.c["delay_ms"] * 0.001 * self.vision_rng.uniform(0.8, 1.2)

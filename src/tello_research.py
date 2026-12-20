@@ -29,6 +29,7 @@ class Recorder:
         self.start = sim.data.time
         self.last = np.full(5, self.start)
         self.frame_count = 0
+        self.last_frame = None
         self.errors = 0
         self.timeouts = 0
         self.lost_replies = set()
@@ -128,6 +129,9 @@ class Recorder:
 
     def frame(self, s):
         t = round(s.data.time, 4)
+        if self.last_frame == t:
+            return
+        self.last_frame = t
         for i in range(5):
             xyz = s.xyz[i]
             est = s.air.position[i]
@@ -165,6 +169,7 @@ class Recorder:
                     s.data.ctrl.tolist(),
                     s.damage.damaged.tolist(),
                     s.mapped.tolist(),
+                    *([s.fragments, "com"] if s.fragments else []),
                 ],
                 separators=(",", ":"),
             )
@@ -309,9 +314,18 @@ def replay(path, sim, window=None):
             if window and previous is not None:
                 time.sleep(max(0, min(0.25, t - previous) / window.speed))
             previous = t
+            fragments = tuple(flags[1]) if len(flags)>1 else ()
+            if fragments != sim.fragments:
+                if not sim.templates:
+                    raise ValueError("Replay this recording in Lab")
+                from tello_fracture import rebuild
+                rebuild(sim,fragments)
             sim.data.time = t
             sim.phase = "Replay / " + phase
             sim.data.qpos[:] = qpos
+            if fragments and len(flags) < 3:
+                from tello_fracture import migrate
+                migrate(sim.model, fragments, sim.data.qpos)
             sim.air.position[:] = est
             sim.air.rotation[:] = rotation
             sim.air.charge[:] = battery

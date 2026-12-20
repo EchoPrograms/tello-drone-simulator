@@ -31,6 +31,7 @@ class Playback:
             ),
         )
         self.base = snapshot(self.sim)
+        self.models = {(): self.sim.model}
 
         def lines(name):
             with (self.path / name).open() as stream:
@@ -43,7 +44,9 @@ class Playback:
         self.frames = list(lines("frames.jsonl"))
         self.tools = list(lines("instruments.jsonl"))
         with (self.path / "commands.csv").open() as stream:
-            self.events = [row for row in list(csv.reader(stream))[1:] if row]
+            rows = csv.reader(stream)
+            next(rows, None)
+            self.events = [row for row in rows if len(row) == 6]
         self._event_times = [float(row[0]) for row in self.events]
         # Preserve file order for stitched or edited logs with backward jumps.
         self._ordered = all(a <= b for a, b in zip(self._event_times, self._event_times[1:]))
@@ -62,7 +65,16 @@ class Playback:
                 self.metrics, ((0, 0), (0, 0), (0, 1)), constant_values=np.nan
             )
         self.times = np.array([x[0] for x in self.frames[:n]])
+        if any(len(frame[3]) != self.sim.model.nq + 7 * (len(frame[11]) if len(frame) > 11 else 0)
+               for frame in self.frames[:n]):
+            raise ValueError("Recording does not match this simulator's aircraft or robot model")
+        if not np.isfinite(self.times).all() or np.any(np.diff(self.times) < 0):
+            raise ValueError("Invalid recording timestamps")
         self.n = n
+        self.duration = float(self.times[-1] - self.times[0])
+
+    def frame_at(self, elapsed):
+        return max(0, bisect_right(self.times, self.times[0] + elapsed + 1e-8) - 1)
 
     def history(self, j):
         """Reuse only the overlapping telemetry frames, never decoded video."""
@@ -104,7 +116,7 @@ class Playback:
         import copy
 
         f = copy.copy(self.base)
-        t, mat, phase, q, est, rot, bat, flying, ctrl, damage, mapped = self.frames[j]
+        t, mat, phase, q, est, rot, bat, flying, ctrl, damage, mapped, *extra = self.frames[j]
         f.t = t
         f.mat = mat
         f.phase = phase
@@ -120,28 +132,52 @@ class Playback:
         f.track = [copy.copy(a) for a in f.track]
         if len(self.tools[j]) > 7:
             info = self.tools[j][7]
+            parts = tuple(extra[0]) if extra else ()
+            if parts not in self.models:
+                model = self.sim.templates[0].compile(parts)
+                model.light_diffuse[:] = self.base.model.light_diffuse
+                model.light_specular[:] = self.base.model.light_specular
+                self.models[parts] = model
+            f.fragments = parts
+            f.model = self.models[parts]
+            if parts and len(extra) < 2:
+                from tello_fracture import migrate
+                migrate(f.model, parts, f.q)
             for key in ("links", "lost", "reason", "drops", "guard", "bent"):
                 setattr(f, key, np.array(info[key]))
             for tr, details in zip(f.track, info["tracking"]):
                 tr.state, tr.matches = details
         return f
 
-    def export(self, renderer, flags):
+    def export(self, renderer, flags, destination=None):
         out = cv.VideoWriter(
-            str(self.path / "review.mp4"),
+            str(destination or self.path / "review.mp4"),
             cv.VideoWriter_fourcc(*"mp4v"),
             10,
             (renderer.width, renderer.width * 9 // 16),
         )
         if not out.isOpened():
             raise ValueError("MP4 encoder unavailable")
+        original = renderer
         history = []
         try:
-            for j in range(self.n):
+            for tick in range(round(self.duration * 10) + 1):
+                j = self.frame_at(min(tick / 10, self.duration))
                 f = self.get(j, False)
                 history.append(f)
+                if renderer.model is not f.model:
+                    from lab_view import Render
+                    if renderer is not original:
+                        renderer.close()
+                        renderer = original
+                    if renderer.model is not f.model:
+                        renderer = Render(f.model, self.config, f.asset_set)
+                        renderer.cam = original.cam
+                        renderer.light_background = original.light_background
                 renderer.load(f)
                 img, project = renderer.view(f)
                 out.write(overlay(img, f, project, history[-80:], flags, 0)[:, :, ::-1])
         finally:
             out.release()
+            if renderer is not original:
+                renderer.close()

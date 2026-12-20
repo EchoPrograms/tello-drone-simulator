@@ -135,11 +135,13 @@ static PyObject *motors(PyObject *self, PyObject *args) {
 // Only filter the completed solver manifold for the damage model. Preserve
 // contact order, duplicates and the strided layout of mjContact.geom.
 static PyObject *contacts(PyObject *self, PyObject *args) {
-    PyArrayObject *ids, *pairs;
+    PyArrayObject *ids, *pairs, *always = NULL, *address = NULL, *dim = NULL, *forces = NULL;
     PyObject *a, *b;
     double decay, slip;
-    if (!PyArg_ParseTuple(args, "O!O!OOdd", &PyArray_Type, &ids, &PyArray_Type,
-                          &pairs, &a, &b, &decay, &slip)) return NULL;
+    if (!PyArg_ParseTuple(args, "O!O!OOdd|O!O!O!O!", &PyArray_Type, &ids, &PyArray_Type,
+                          &pairs, &a, &b, &decay, &slip, &PyArray_Type, &always,
+                          &PyArray_Type, &address, &PyArray_Type, &dim,
+                          &PyArray_Type, &forces)) return NULL;
     double *impulse = array(a, NPY_DOUBLE, 20, 1);
     double *rubbing = array(b, NPY_DOUBLE, 20, 1);
     if (!impulse || !rubbing || PyArray_NDIM(ids) != 2 ||
@@ -148,6 +150,21 @@ static PyObject *contacts(PyObject *self, PyObject *args) {
         PyArray_NDIM(pairs) != 2 || PyArray_DIM(pairs, 0) != PyArray_DIM(pairs, 1) ||
         PyArray_TYPE(pairs) != NPY_BOOL) return invalid();
     npy_intp size = PyArray_DIM(pairs, 0);
+    // Optional post-solver load filter for 3D pyramidal contacts only.
+    if (always) {
+        if (!address || !dim || !forces || PyArray_NDIM(always) != 2 ||
+            PyArray_DIM(always, 0) != size || PyArray_DIM(always, 1) != size ||
+            PyArray_TYPE(always) != NPY_BOOL || PyArray_NDIM(forces) != 1 ||
+            PyArray_TYPE(forces) != NPY_DOUBLE || !PyArray_ISALIGNED(forces) ||
+            !PyArray_ISNOTSWAPPED(forces)) return invalid();
+        PyArrayObject *fields[] = {address, dim};
+        for (int t = 0; t < 2; t++) {
+            PyArrayObject *field = fields[t];
+            if (PyArray_NDIM(field) != 1 || PyArray_DIM(field, 0) != PyArray_DIM(ids, 0) ||
+                PyArray_TYPE(field) != NPY_INT32 || !PyArray_ISALIGNED(field) ||
+                !PyArray_ISNOTSWAPPED(field)) return invalid();
+        }
+    }
     PyObject *indices = PyList_New(0);
     if (!indices) return NULL;
     for (npy_intp k = 0; k < PyArray_DIM(ids, 0); ++k) {
@@ -160,6 +177,19 @@ static PyObject *contacts(PyObject *self, PyObject *args) {
             return invalid();
         }
         if (*(npy_bool *)PyArray_GETPTR2(pairs, i, j)) {
+            if (always && !*(npy_bool *)PyArray_GETPTR2(always, i, j) &&
+                *(npy_int32 *)PyArray_GETPTR1(dim,k) == 3) {
+                npy_intp start = *(npy_int32 *)PyArray_GETPTR1(address,k);
+                if (start < 0) continue;
+                if (start > PyArray_DIM(forces,0) - 4) {
+                    Py_DECREF(indices);
+                    return invalid();
+                }
+                double normal = 0;
+                for (int n=0; n<4; n++)
+                    normal += *(double *)PyArray_GETPTR1(forces,start+n);
+                if (normal <= .45) continue;
+            }
             PyObject *index = PyLong_FromSsize_t(k);
             if (!index || PyList_Append(indices, index) < 0) {
                 Py_XDECREF(index);
@@ -176,7 +206,77 @@ static PyObject *contacts(PyObject *self, PyObject *args) {
     return indices;
 }
 
+// Sum the exact forces returned by mj_contactForce, including tangential
+// loads. Stable first-contact order matters for simultaneous recoil.
+static PyObject *wrenches(PyObject *self, PyObject *args) {
+    PyObject *a[10];
+    double dt;
+    if (!PyArg_ParseTuple(args,"OOOOOOOOOOd",&a[0],&a[1],&a[2],&a[3],&a[4],
+                          &a[5],&a[6],&a[7],&a[8],&a[9],&dt)) return NULL;
+    if (!PyArray_Check(a[0]) || !PyArray_Check(a[4])) return invalid();
+    npy_intp count = PyArray_SIZE((PyArrayObject*)a[0])/2;
+    npy_intp ngeom = PyArray_SIZE((PyArrayObject*)a[4]);
+    int32_t *ids = array(a[0],NPY_INT32,2*count,0);
+    double *pos = array(a[1],NPY_DOUBLE,3*count,0);
+    double *frames = array(a[2],NPY_DOUBLE,9*count,0);
+    double *force = array(a[3],NPY_DOUBLE,6*count,0);
+    npy_intp *rails = array(a[4],NPY_INTP,ngeom,0);
+    npy_intp *members = array(a[5],NPY_INTP,ngeom,0);
+    double *guard = array(a[6],NPY_DOUBLE,20,1);
+    double *hubs = array(a[7],NPY_DOUBLE,60,0);
+    double *xyz = array(a[8],NPY_DOUBLE,15,0);
+    double *rot = array(a[9],NPY_DOUBLE,45,0);
+    if (!ids || !pos || !frames || !force || !rails || !members ||
+        !guard || !hubs || !xyz || !rot) return invalid();
+    double sum[40][6] = {{0}};
+    int seen[40] = {0}, order[40], n=0;
+    for (npy_intp j=0; j<2*count; ++j) {
+        int g=ids[j];
+        if (g<0 || g>=ngeom || rails[g]>=20 || members[g]>=20) return invalid();
+    }
+    for (npy_intp j=0; j<2*count; ++j) {
+        int g=ids[j], rail=rails[g]>=0;
+        npy_intp motor=rail?rails[g]:members[g];
+        if (motor<0) continue;
+        const double *f=force+6*(j/2);
+        if (rail) guard[motor]=fmin(1,guard[motor]+fmax(0,f[0]-.2)*dt*32);
+        if (f[0]<=.45) continue;
+        const double *basis=frames+9*(j/2), *r=rot+9*(motor/4), *h=hubs+3*motor;
+        double p[3], offset[3], world[3];
+        for (int k=0;k<3;k++) {
+            p[k]=pos[3*(j/2)+k]-xyz[3*(motor/4)+k];
+            offset[k]=r[3*k]*h[0]+r[3*k+1]*h[1]+r[3*k+2]*h[2];
+            world[k]=(j%2?1:-1)*(f[0]*basis[k]+f[1]*basis[k+3]+f[2]*basis[k+6]);
+        }
+        for (int id=motor+(rail?0:20);id<40;id+=20) {
+            if (!seen[id]) {seen[id]=1; order[n++]=id;}
+            double *w=sum[id], d[3];
+            for (int k=0;k<3;k++) {
+                w[k]+=world[k];
+                d[k]=p[k]-offset[k]*(id<20?1:.52);
+            }
+            w[3]+=d[1]*world[2]-d[2]*world[1];
+            w[4]+=d[2]*world[0]-d[0]*world[2];
+            w[5]+=d[0]*world[1]-d[1]*world[0];
+        }
+    }
+    PyObject *out=PyDict_New();
+    if (!out) return NULL;
+    for (int j=0;j<n;j++) {
+        npy_intp six=6;
+        PyObject *key=PyLong_FromLong(order[j]);
+        PyObject *val=PyArray_SimpleNew(1,&six,NPY_DOUBLE);
+        if (val) memcpy(PyArray_DATA((PyArrayObject*)val),sum[order[j]],6*sizeof(double));
+        if (!key || !val || PyDict_SetItem(out,key,val)<0) {
+            Py_XDECREF(key);Py_XDECREF(val);Py_DECREF(out);return NULL;
+        }
+        Py_DECREF(key);Py_DECREF(val);
+    }
+    return out;
+}
+
 static PyMethodDef methods[] = {
+    {"wrenches", wrenches, METH_VARARGS, NULL},
     {"contacts", contacts, METH_VARARGS, NULL},
     {"rolling_maps", maps, METH_VARARGS, NULL},
     {"expose_pixels", pixels, METH_VARARGS, NULL},
